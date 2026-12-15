@@ -32,7 +32,7 @@
 
 ## 安装与使用
 
-1. 从 GitHub Releases 下载并安装 `蝙蝠加友_v1.1.0.apk`。
+1. 从 [GitHub Releases](https://github.com/changjun-zheng/bat-add/releases/latest) 下载并安装 `BatchAdd-v1.1.0.apk`。
 2. 打开应用，点击“去开启无障碍服务”，在系统列表中找到“自动添加好友服务”并打开。
 3. 如果小米 / HyperOS 提示“受限设置”，先进入系统“应用信息”页，点击右上角菜单选择“允许受限设置”，再回来开启无障碍服务。
 4. 在底部“任务”页的“添加蝙蝠 ID”中输入或导入号码，点击“添加到列表”。
