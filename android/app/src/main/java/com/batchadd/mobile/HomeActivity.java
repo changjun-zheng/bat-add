@@ -111,6 +111,7 @@ public class HomeActivity extends AppCompatActivity {
     private boolean automationActive = false;
     private final Set<String> selectedIds = new LinkedHashSet<>();
     private AlertDialog guideDialog;
+    private View guideDialogRoot;
     private boolean waitingForAccessibility = false;
 
     private boolean checkingUpdate = false;
@@ -316,26 +317,29 @@ public class HomeActivity extends AppCompatActivity {
         try {
             PackageInfo info = getPackageManager()
                     .getPackageInfo(getPackageName(), 0);
-            return info.versionName == null ? "1.2.0" : info.versionName;
+            return info.versionName == null ? "1.2.1" : info.versionName;
         } catch (Exception ignored) {
-            return "1.2.0";
+            return "1.2.1";
         }
     }
 
     private void showEnableAccessibilityDialog() {
-        AccessibilityGuide.DeviceGuide guide = AccessibilityGuide.forDevice();
+        AccessibilityGuide.DeviceGuide guide = AccessibilityGuide.forDevice(this);
         View view = LayoutInflater.from(this)
                 .inflate(R.layout.dialog_accessibility_guide, null, false);
+        guideDialogRoot = view;
         TextView brand = view.findViewById(R.id.tvGuideBrand);
         TextView intro = view.findViewById(R.id.tvGuideIntro);
         LinearLayout steps = view.findViewById(R.id.guideStepsContainer);
         TextView restricted = view.findViewById(R.id.tvGuideRestricted);
-        MaterialButton openSettings = view.findViewById(R.id.btnGuideAccessibility);
-        MaterialButton openAppInfo = view.findViewById(R.id.btnGuideAppInfo);
         MaterialButton close = view.findViewById(R.id.btnGuideClose);
 
         brand.setText("已识别：" + guide.brandLabel);
-        intro.setText(guide.intro);
+        intro.setText(guide.intro
+                + "\n\n无障碍服务让本应用读取蝙蝠聊天页面并代为点击。"
+                + "Android 系统要求手动开启，应用无法自动授权。"
+                + "\n\n找不到入口时，请在系统设置顶部搜索“无障碍”或“辅助功能”。"
+                + "无障碍页面向下滑到底部，再展开服务列表。");
         steps.removeAllViews();
         for (int i = 0; i < guide.steps.length; i++) {
             steps.addView(buildGuideStep(i + 1, guide.steps[i]));
@@ -347,15 +351,6 @@ public class HomeActivity extends AppCompatActivity {
             restricted.setVisibility(View.VISIBLE);
         }
 
-        openSettings.setOnClickListener(v -> {
-            waitingForAccessibility = true;
-            if (!AccessibilityGuide.openAccessibilitySettings(this)) {
-                waitingForAccessibility = false;
-                Toast.makeText(this, "无法打开无障碍设置，请手动到系统设置中开启",
-                        Toast.LENGTH_LONG).show();
-            }
-        });
-        openAppInfo.setOnClickListener(v -> openAppDetails());
         close.setOnClickListener(v -> {
             if (guideDialog != null) {
                 guideDialog.dismiss();
@@ -367,10 +362,83 @@ public class HomeActivity extends AppCompatActivity {
                 .create();
         guideDialog.setOnDismissListener(dialog -> {
             guideDialog = null;
+            guideDialogRoot = null;
             waitingForAccessibility = false;
         });
+        configureGuideDialogButtons(view);
         guideDialog.show();
         refreshGuideDialogIfVisible();
+    }
+
+    private void openAccessibilitySettingsFromGuide() {
+        waitingForAccessibility = true;
+        if (!AccessibilityGuide.openAccessibilitySettings(this)) {
+            waitingForAccessibility = false;
+            Toast.makeText(this, "无法打开无障碍设置，请手动到系统设置中开启",
+                    Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void configureGuideDialogButtons(View root) {
+        TextView status = root.findViewById(R.id.tvGuideStatus);
+        MaterialButton primary = root.findViewById(R.id.btnGuideAccessibility);
+        MaterialButton secondary = root.findViewById(R.id.btnGuideAppInfo);
+        MaterialButton close = root.findViewById(R.id.btnGuideClose);
+        TextView restricted = root.findViewById(R.id.tvGuideRestricted);
+        if (status == null || primary == null || secondary == null || close == null) {
+            return;
+        }
+
+        boolean enabled = isAccessibilityEnabled();
+        boolean connected = AddAccessibilityService.isConnected();
+        boolean restrictedLocked = !enabled
+                && AccessibilityGuide.needsRestrictedSettingsUnlock(this);
+        if (restricted != null) {
+            boolean showRestricted = !enabled && !TextUtils.isEmpty(restricted.getText());
+            restricted.setVisibility(showRestricted ? View.VISIBLE : View.GONE);
+        }
+
+        if (enabled && connected) {
+            status.setText("当前状态：已开启，可以开始使用");
+            status.setTextColor(0xFF137A4B);
+            primary.setText("无障碍服务已开启");
+            primary.setEnabled(false);
+            primary.setOnClickListener(null);
+            secondary.setText("打开应用信息");
+            secondary.setEnabled(true);
+            secondary.setOnClickListener(v -> openAppDetails());
+            close.setText("完成");
+        } else if (enabled) {
+            status.setText("当前状态：正在连接无障碍服务…");
+            status.setTextColor(0xFF9A5B00);
+            primary.setText("重新打开无障碍设置");
+            primary.setEnabled(true);
+            primary.setOnClickListener(v -> openAccessibilitySettingsFromGuide());
+            secondary.setText("打开应用信息");
+            secondary.setEnabled(true);
+            secondary.setOnClickListener(v -> openAppDetails());
+            close.setText("稍后再说");
+        } else if (restrictedLocked) {
+            status.setText("当前状态：请先允许“受限设置”，系统才会显示本应用");
+            status.setTextColor(0xFFBA1A1A);
+            primary.setText("第 1 步：允许受限设置（打开应用信息）");
+            primary.setEnabled(true);
+            primary.setOnClickListener(v -> openAppDetails());
+            secondary.setText("第 2 步：打开无障碍设置");
+            secondary.setEnabled(true);
+            secondary.setOnClickListener(v -> openAccessibilitySettingsFromGuide());
+            close.setText("稍后再说");
+        } else {
+            status.setText("当前状态：未开启");
+            status.setTextColor(0xFFBA1A1A);
+            primary.setText("打开无障碍设置");
+            primary.setEnabled(true);
+            primary.setOnClickListener(v -> openAccessibilitySettingsFromGuide());
+            secondary.setText("打开应用信息");
+            secondary.setEnabled(true);
+            secondary.setOnClickListener(v -> openAppDetails());
+            close.setText("稍后再说");
+        }
     }
 
     private View buildGuideStep(int number, String text) {
@@ -410,32 +478,8 @@ public class HomeActivity extends AppCompatActivity {
         if (guideDialog == null || !guideDialog.isShowing()) {
             return;
         }
-        TextView status = guideDialog.findViewById(R.id.tvGuideStatus);
-        MaterialButton openSettings = guideDialog.findViewById(R.id.btnGuideAccessibility);
-        MaterialButton close = guideDialog.findViewById(R.id.btnGuideClose);
-        if (status == null || openSettings == null || close == null) {
-            return;
-        }
-        boolean enabled = isAccessibilityEnabled();
-        boolean connected = AddAccessibilityService.isConnected();
-        if (enabled && connected) {
-            status.setText("当前状态：已开启，可以开始使用");
-            status.setTextColor(0xFF137A4B);
-            openSettings.setText("无障碍服务已开启");
-            openSettings.setEnabled(false);
-            close.setText("完成");
-        } else if (enabled) {
-            status.setText("当前状态：正在连接无障碍服务…");
-            status.setTextColor(0xFF9A5B00);
-            openSettings.setText("重新打开无障碍设置");
-            openSettings.setEnabled(true);
-            close.setText("稍后再说");
-        } else {
-            status.setText("当前状态：未开启");
-            status.setTextColor(0xFFBA1A1A);
-            openSettings.setText("打开无障碍设置");
-            openSettings.setEnabled(true);
-            close.setText("稍后再说");
+        if (guideDialogRoot != null) {
+            configureGuideDialogButtons(guideDialogRoot);
         }
     }
 
@@ -459,7 +503,7 @@ public class HomeActivity extends AppCompatActivity {
     }
 
     private void applyBrandGuide() {
-        AccessibilityGuide.DeviceGuide guide = AccessibilityGuide.forDevice();
+        AccessibilityGuide.DeviceGuide guide = AccessibilityGuide.forDevice(this);
         tvGuideBrand.setText("已识别：" + guide.brandLabel);
         StringBuilder summary = new StringBuilder();
         for (int i = 0; i < guide.steps.length; i++) {
@@ -468,8 +512,9 @@ public class HomeActivity extends AppCompatActivity {
             }
             summary.append(i + 1).append(". ").append(guide.steps[i]);
         }
+        summary.append("\n\n找不到入口时，在系统设置顶部搜索“无障碍”或“辅助功能”。");
         tvGuideStepsSummary.setText(summary.toString());
-        if (guide.restrictedNote.isEmpty()) {
+        if (guide.restrictedNote.isEmpty() || isAccessibilityEnabled()) {
             tvGuideRestrictedSettings.setVisibility(View.GONE);
         } else {
             tvGuideRestrictedSettings.setText(guide.restrictedNote);

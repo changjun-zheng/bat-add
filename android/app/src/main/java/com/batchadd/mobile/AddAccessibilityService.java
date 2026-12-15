@@ -908,15 +908,20 @@ public class AddAccessibilityService extends AccessibilityService {
     private void prepareHome() throws Exception {
         for (int attempt = 0; attempt < 3; attempt++) {
             if (!hasBatChatWindow()) {
-                launchBatChat();
-                sleepInterruptible(1300);
+                if (isSystemLaunchPromptVisible()) {
+                    waitForSystemLaunchPrompt();
+                } else {
+                    launchBatChat();
+                    sleepInterruptible(700);
+                    if (isSystemLaunchPromptVisible()) {
+                        waitForSystemLaunchPrompt();
+                    }
+                }
             }
             for (int step = 0; step < 9; step++) {
                 checkCancelled();
                 if (!hasBatChatWindow()) {
-                    launchBatChat();
-                    sleepInterruptible(1200);
-                    continue;
+                    break;
                 }
                 checkRiskOnScreen();
                 if (dismissUpdatePopupIfNeeded()) {
@@ -929,15 +934,83 @@ public class AddAccessibilityService extends AccessibilityService {
                 performGlobalAction(GLOBAL_ACTION_BACK);
                 sleepInterruptible(380);
             }
-            if (!hasBatChatWindow()) {
-                launchBatChat();
-                sleepInterruptible(1200);
-            }
         }
         if (isHome()) {
             return;
         }
+        if (isSystemLaunchPromptVisible()) {
+            throw new AutomationException(
+                    "系统正在等待确认是否允许打开蝙蝠聊天，请选择“始终允许”后重试");
+        }
         throw new AutomationException("无法回到蝙蝠聊天首页，请确认已登录并保持解锁");
+    }
+
+    private boolean isSystemLaunchPromptVisible() {
+        try {
+            List<AccessibilityNodeInfo> roots = new ArrayList<>();
+            AccessibilityNodeInfo active = getRootInActiveWindow();
+            if (active != null) {
+                roots.add(active);
+            }
+            List<AccessibilityWindowInfo> windows = getWindows();
+            if (windows != null) {
+                for (AccessibilityWindowInfo window : windows) {
+                    if (window == null
+                            || window.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) {
+                        continue;
+                    }
+                    AccessibilityNodeInfo root = window.getRoot();
+                    if (root != null) {
+                        roots.add(root);
+                    }
+                }
+            }
+            for (AccessibilityNodeInfo root : roots) {
+                CharSequence pkgObj = root.getPackageName();
+                String pkg = pkgObj == null ? "" : pkgObj.toString();
+                if (BatChatTarget.isBatChatPackage(pkg) || getPackageName().equals(pkg)) {
+                    continue;
+                }
+                List<AccessibilityNodeInfo> one = new ArrayList<>();
+                one.add(root);
+                String joined = compact(joinedText(collectNodes(one)));
+                boolean isOpenPrompt = joined.contains("想要打开")
+                        || joined.contains("启动应用")
+                        || joined.contains("是否允许");
+                boolean mentionsTarget = joined.contains("蝙蝠")
+                        || joined.contains("batchat");
+                boolean hasChoice = joined.contains("允许")
+                        || joined.contains("拒绝");
+                if (isOpenPrompt && mentionsTarget && hasChoice) {
+                    return true;
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return false;
+    }
+
+    private void waitForSystemLaunchPrompt() throws Exception {
+        AutomationBus.setStep("请在系统弹窗中点击“始终允许”以打开蝙蝠聊天");
+        AutomationBus.log("系统要求确认是否允许打开蝙蝠聊天，等待用户点击“始终允许”");
+        long deadline = activeNow() + 20000;
+        while (activeNow() < deadline) {
+            checkCancelled();
+            if (hasBatChatWindow()) {
+                return;
+            }
+            if (!isSystemLaunchPromptVisible()) {
+                sleepInterruptible(250);
+                if (hasBatChatWindow()) {
+                    return;
+                }
+                throw new AutomationException(
+                        "未允许打开蝙蝠聊天，请在系统弹窗中选择“始终允许”后重试");
+            }
+            sleepInterruptible(250);
+        }
+        throw new AutomationException(
+                "等待确认超时：请在系统弹窗中点击“始终允许”后重试");
     }
 
     private void checkRiskOnScreen() {
@@ -1018,6 +1091,10 @@ public class AddAccessibilityService extends AccessibilityService {
         if (roots.isEmpty()) {
             return new ArrayList<>();
         }
+        return collectNodes(roots);
+    }
+
+    private List<AccessibilityNodeInfo> collectNodes(List<AccessibilityNodeInfo> roots) {
         List<AccessibilityNodeInfo> result = new ArrayList<>();
         ArrayDeque<AccessibilityNodeInfo> queue = new ArrayDeque<>(roots);
         int guard = 0;
