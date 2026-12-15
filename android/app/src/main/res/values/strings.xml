@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">蝙蝠加友</string>
+    <string name="accessibility_service_label">自动添加好友服务</string>
+    <string name="accessibility_description">用于读取蝙蝠聊天界面并自动完成搜索、打开资料页和发送好友申请。</string>
+</resources>

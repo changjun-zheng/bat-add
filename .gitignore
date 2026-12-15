@@ -1,0 +1,43 @@
+__pycache__/
+*.pyc
+build/
+dist/
+*.spec
+data/
+logs/
+results/
+.research/
+.tmp_frames/
+.venv/
+
+# Android / Gradle
+.gradle/
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+*.iml
+*.apk
+*.aab
+
+# Signing material
+*.jks
+*.keystore
+*.p12
+*.pem
+*.env
+*.env.*
+
+# Local release and test artifacts
+build_release/
+release/
+release_mobile/
+screenshots/
+
+# Legacy Windows prototype and bundled third-party binaries
+/app/
+/assets/
+/run.py
+/build.py
+/build.ps1
+/requirements.txt
