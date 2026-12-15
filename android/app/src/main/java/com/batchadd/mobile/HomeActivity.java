@@ -1,11 +1,13 @@
 package com.batchadd.mobile;
 
-import android.app.AlertDialog;
 import android.content.ComponentName;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
+import android.content.res.ColorStateList;
 import android.database.Cursor;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.net.Uri;
 import android.os.Bundle;
 import android.provider.OpenableColumns;
@@ -13,26 +15,33 @@ import android.provider.Settings;
 import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 
 import com.google.android.material.appbar.MaterialToolbar;
 import com.google.android.material.bottomnavigation.BottomNavigationView;
 import com.google.android.material.button.MaterialButton;
+import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.google.android.material.progressindicator.CircularProgressIndicator;
 import com.google.android.material.switchmaterial.SwitchMaterial;
 import com.google.android.material.textfield.TextInputEditText;
 import com.google.android.material.textfield.TextInputLayout;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Set;
 
@@ -56,6 +65,15 @@ public class HomeActivity extends AppCompatActivity {
 
     private TextView tvAccessibilityStatus;
     private TextView tvAccessibilityStatusFull;
+    private TextView tvDetectedTarget;
+    private TextView tvTargetStatusFull;
+    private TextView tvGuideBrand;
+    private TextView tvGuideStepsSummary;
+    private TextView tvGuideRestrictedSettings;
+    private TextView tvUpdateStatus;
+    private TextView tvUpdateHint;
+    private TextView tvSelectionCount;
+    private TextView tvListTip;
     private TextView tvListSummary;
     private TextView tvRunStatusHero;
     private TextView tvRunStep;
@@ -69,16 +87,36 @@ public class HomeActivity extends AppCompatActivity {
 
     private MaterialButton btnOpenAccessibility;
     private MaterialButton btnOpenAccessibilityFull;
+    private MaterialButton btnOpenAppInfoFull;
     private MaterialButton btnAddIds;
     private MaterialButton btnImport;
+    private MaterialButton btnManage;
+    private MaterialButton btnSelectAll;
+    private MaterialButton btnEditSelected;
+    private MaterialButton btnDeleteSelected;
     private MaterialButton btnResetFailed;
     private MaterialButton btnClear;
     private MaterialButton btnStart;
     private MaterialButton btnPause;
     private MaterialButton btnStop;
+    private MaterialButton btnCheckUpdate;
+
+    private View selectionBar;
+    private View normalActions;
+    private View selectionActions;
 
     private List<TaskStore.Task> tasks = new ArrayList<>();
     private int lastTaskRevision = -1;
+    private boolean selectionMode = false;
+    private boolean automationActive = false;
+    private final Set<String> selectedIds = new LinkedHashSet<>();
+    private AlertDialog guideDialog;
+    private boolean waitingForAccessibility = false;
+
+    private boolean checkingUpdate = false;
+    private boolean downloadingUpdate = false;
+    private UpdateManager.ReleaseInfo availableUpdate;
+    private File pendingUpdateFile;
 
     private final AutomationBus.Listener busListener =
             (snapshot, logs) -> applySnapshot(snapshot, logs);
@@ -96,6 +134,8 @@ public class HomeActivity extends AppCompatActivity {
         navBottom.setSelectedItemId(R.id.nav_tasks);
         switchTab(R.id.nav_tasks);
         updateAccessibilityStatus();
+        updateEnvironmentInfo();
+        applyBrandGuide();
         applySnapshot(AutomationBus.snapshot(), AutomationBus.logs());
     }
 
@@ -110,11 +150,20 @@ public class HomeActivity extends AppCompatActivity {
         }
         renderTasks();
         updateAccessibilityStatus();
+        updateEnvironmentInfo();
+        applyBrandGuide();
         AutomationBus.setListener(busListener);
         if (!AutomationBus.IDLE.equals(snapshot.state)) {
             navBottom.setSelectedItemId(R.id.nav_run);
         }
         applySnapshot(snapshot, AutomationBus.logs());
+        if (waitingForAccessibility && isAccessibilityEnabled()
+                && AddAccessibilityService.isConnected()) {
+            waitingForAccessibility = false;
+            Toast.makeText(this, "无障碍服务已开启，可以开始使用", Toast.LENGTH_SHORT).show();
+        }
+        refreshGuideDialogIfVisible();
+        refreshPendingUpdateUi();
     }
 
     @Override
@@ -126,6 +175,10 @@ public class HomeActivity extends AppCompatActivity {
 
     @Override
     public void onBackPressed() {
+        if (selectionMode) {
+            setSelectionMode(false);
+            return;
+        }
         if (navBottom.getSelectedItemId() != R.id.nav_tasks) {
             navBottom.setSelectedItemId(R.id.nav_tasks);
             return;
@@ -150,6 +203,15 @@ public class HomeActivity extends AppCompatActivity {
 
         tvAccessibilityStatus = findViewById(R.id.tvAccessibilityStatus);
         tvAccessibilityStatusFull = findViewById(R.id.tvAccessibilityStatusFull);
+        tvDetectedTarget = findViewById(R.id.tvDetectedTarget);
+        tvTargetStatusFull = findViewById(R.id.tvTargetStatusFull);
+        tvGuideBrand = findViewById(R.id.tvGuideBrand);
+        tvGuideStepsSummary = findViewById(R.id.tvGuideStepsSummary);
+        tvGuideRestrictedSettings = findViewById(R.id.tvGuideRestrictedSettings);
+        tvUpdateStatus = findViewById(R.id.tvUpdateStatus);
+        tvUpdateHint = findViewById(R.id.tvUpdateHint);
+        tvSelectionCount = findViewById(R.id.tvSelectionCount);
+        tvListTip = findViewById(R.id.tvListTip);
         tvListSummary = findViewById(R.id.tvListSummary);
         tvRunStatusHero = findViewById(R.id.tvRunStatusHero);
         tvRunStep = findViewById(R.id.tvRunStep);
@@ -160,17 +222,26 @@ public class HomeActivity extends AppCompatActivity {
         taskContainer = findViewById(R.id.taskContainer);
         tvImportHint = findViewById(R.id.tvImportHint);
         tvVersion = findViewById(R.id.tvVersion);
+        selectionBar = findViewById(R.id.selectionBar);
+        normalActions = findViewById(R.id.normalActions);
+        selectionActions = findViewById(R.id.selectionActions);
         updateVersionLabel();
 
         btnOpenAccessibility = findViewById(R.id.btnOpenAccessibility);
         btnOpenAccessibilityFull = findViewById(R.id.btnOpenAccessibilityFull);
+        btnOpenAppInfoFull = findViewById(R.id.btnOpenAppInfoFull);
         btnAddIds = findViewById(R.id.btnAddIds);
         btnImport = findViewById(R.id.btnImport);
+        btnManage = findViewById(R.id.btnManage);
+        btnSelectAll = findViewById(R.id.btnSelectAll);
+        btnEditSelected = findViewById(R.id.btnEditSelected);
+        btnDeleteSelected = findViewById(R.id.btnDeleteSelected);
         btnResetFailed = findViewById(R.id.btnResetFailed);
         btnClear = findViewById(R.id.btnClear);
         btnStart = findViewById(R.id.btnStart);
         btnPause = findViewById(R.id.btnPause);
         btnStop = findViewById(R.id.btnStop);
+        btnCheckUpdate = findViewById(R.id.btnCheckUpdate);
     }
 
     private void setupListeners() {
@@ -180,14 +251,20 @@ public class HomeActivity extends AppCompatActivity {
         });
         btnOpenAccessibility.setOnClickListener(v -> showEnableAccessibilityDialog());
         btnOpenAccessibilityFull.setOnClickListener(v -> showEnableAccessibilityDialog());
+        btnOpenAppInfoFull.setOnClickListener(v -> openAppDetails());
         btnAddIds.setOnClickListener(v -> addIdsFromInput());
         btnImport.setOnClickListener(v -> chooseImportFile());
         tvImportHint.setOnClickListener(v -> showImportRulesDialog());
+        btnManage.setOnClickListener(v -> setSelectionMode(!selectionMode));
+        btnSelectAll.setOnClickListener(v -> toggleSelectAll());
+        btnEditSelected.setOnClickListener(v -> openBatchEditDialog());
+        btnDeleteSelected.setOnClickListener(v -> confirmDeleteSelected());
         btnResetFailed.setOnClickListener(v -> resetFailedTasks());
         btnClear.setOnClickListener(v -> confirmClearTasks());
         btnStart.setOnClickListener(v -> startAutomation());
         btnPause.setOnClickListener(v -> AddAccessibilityService.togglePause());
         btnStop.setOnClickListener(v -> AddAccessibilityService.requestStop());
+        btnCheckUpdate.setOnClickListener(v -> onCheckUpdateClicked());
         switchDryRun.setOnCheckedChangeListener((buttonView, isChecked) -> saveSettingsFromUi());
     }
 
@@ -228,34 +305,176 @@ public class HomeActivity extends AppCompatActivity {
         if (tvVersion == null) {
             return;
         }
+        String version = currentVersionName();
+        tvVersion.setText(getString(R.string.app_name) + "  v" + version + " · MIT License");
+        if (tvUpdateStatus != null && pendingUpdateFile == null) {
+            tvUpdateStatus.setText("当前版本 v" + version);
+        }
+    }
+
+    private String currentVersionName() {
         try {
-            String version = getPackageManager()
-                    .getPackageInfo(getPackageName(), 0).versionName;
-            tvVersion.setText(getString(R.string.app_name) + "  v" + version);
+            PackageInfo info = getPackageManager()
+                    .getPackageInfo(getPackageName(), 0);
+            return info.versionName == null ? "1.2.0" : info.versionName;
         } catch (Exception ignored) {
-            tvVersion.setText(R.string.app_name);
+            return "1.2.0";
         }
     }
 
     private void showEnableAccessibilityDialog() {
-        new AlertDialog.Builder(this)
-                .setTitle("开启无障碍服务")
-                .setMessage(
-                        "在系统“无障碍 / 已安装的服务”列表中找到：\n\n"
-                                + "蝙蝠加友 → 自动添加好友服务\n\n"
-                                + "打开开关即可。\n\n"
-                                + "如果系统提示“受限设置”：请先进入系统“应用信息”页，点击右上角菜单选择“允许受限设置”，再回来开启。"
-                )
-                .setPositiveButton("去设置", (dialog, which) -> {
-                    try {
-                        startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
-                    } catch (Exception exc) {
-                        Toast.makeText(this, "无法打开无障碍设置，请手动到系统设置中开启",
-                                Toast.LENGTH_LONG).show();
-                    }
-                })
-                .setNegativeButton("取消", null)
-                .show();
+        AccessibilityGuide.DeviceGuide guide = AccessibilityGuide.forDevice();
+        View view = LayoutInflater.from(this)
+                .inflate(R.layout.dialog_accessibility_guide, null, false);
+        TextView brand = view.findViewById(R.id.tvGuideBrand);
+        TextView intro = view.findViewById(R.id.tvGuideIntro);
+        LinearLayout steps = view.findViewById(R.id.guideStepsContainer);
+        TextView restricted = view.findViewById(R.id.tvGuideRestricted);
+        MaterialButton openSettings = view.findViewById(R.id.btnGuideAccessibility);
+        MaterialButton openAppInfo = view.findViewById(R.id.btnGuideAppInfo);
+        MaterialButton close = view.findViewById(R.id.btnGuideClose);
+
+        brand.setText("已识别：" + guide.brandLabel);
+        intro.setText(guide.intro);
+        steps.removeAllViews();
+        for (int i = 0; i < guide.steps.length; i++) {
+            steps.addView(buildGuideStep(i + 1, guide.steps[i]));
+        }
+        if (guide.restrictedNote.isEmpty()) {
+            restricted.setVisibility(View.GONE);
+        } else {
+            restricted.setText(guide.restrictedNote);
+            restricted.setVisibility(View.VISIBLE);
+        }
+
+        openSettings.setOnClickListener(v -> {
+            waitingForAccessibility = true;
+            if (!AccessibilityGuide.openAccessibilitySettings(this)) {
+                waitingForAccessibility = false;
+                Toast.makeText(this, "无法打开无障碍设置，请手动到系统设置中开启",
+                        Toast.LENGTH_LONG).show();
+            }
+        });
+        openAppInfo.setOnClickListener(v -> openAppDetails());
+        close.setOnClickListener(v -> {
+            if (guideDialog != null) {
+                guideDialog.dismiss();
+            }
+        });
+
+        guideDialog = new MaterialAlertDialogBuilder(this)
+                .setView(view)
+                .create();
+        guideDialog.setOnDismissListener(dialog -> {
+            guideDialog = null;
+            waitingForAccessibility = false;
+        });
+        guideDialog.show();
+        refreshGuideDialogIfVisible();
+    }
+
+    private View buildGuideStep(int number, String text) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.TOP);
+        LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        rowParams.bottomMargin = dp(9);
+        row.setLayoutParams(rowParams);
+
+        TextView index = new TextView(this);
+        index.setText(String.valueOf(number));
+        index.setTextColor(0xFF1E5BFF);
+        index.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        index.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+        index.setGravity(Gravity.CENTER);
+        GradientDrawable indexBg = new GradientDrawable();
+        indexBg.setColor(0xFFE4EDFF);
+        indexBg.setShape(GradientDrawable.OVAL);
+        index.setBackground(indexBg);
+        row.addView(index, new LinearLayout.LayoutParams(dp(24), dp(24)));
+
+        TextView body = new TextView(this);
+        body.setText(text);
+        body.setTextColor(0xFF334155);
+        body.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        body.setLineSpacing(dp(2), 1f);
+        LinearLayout.LayoutParams bodyParams = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        bodyParams.leftMargin = dp(10);
+        row.addView(body, bodyParams);
+        return row;
+    }
+
+    private void refreshGuideDialogIfVisible() {
+        if (guideDialog == null || !guideDialog.isShowing()) {
+            return;
+        }
+        TextView status = guideDialog.findViewById(R.id.tvGuideStatus);
+        MaterialButton openSettings = guideDialog.findViewById(R.id.btnGuideAccessibility);
+        MaterialButton close = guideDialog.findViewById(R.id.btnGuideClose);
+        if (status == null || openSettings == null || close == null) {
+            return;
+        }
+        boolean enabled = isAccessibilityEnabled();
+        boolean connected = AddAccessibilityService.isConnected();
+        if (enabled && connected) {
+            status.setText("当前状态：已开启，可以开始使用");
+            status.setTextColor(0xFF137A4B);
+            openSettings.setText("无障碍服务已开启");
+            openSettings.setEnabled(false);
+            close.setText("完成");
+        } else if (enabled) {
+            status.setText("当前状态：正在连接无障碍服务…");
+            status.setTextColor(0xFF9A5B00);
+            openSettings.setText("重新打开无障碍设置");
+            openSettings.setEnabled(true);
+            close.setText("稍后再说");
+        } else {
+            status.setText("当前状态：未开启");
+            status.setTextColor(0xFFBA1A1A);
+            openSettings.setText("打开无障碍设置");
+            openSettings.setEnabled(true);
+            close.setText("稍后再说");
+        }
+    }
+
+    private void openAppDetails() {
+        if (!AccessibilityGuide.openAppDetails(this)) {
+            Toast.makeText(this, "无法打开应用信息，请手动到系统设置中查看",
+                    Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void updateEnvironmentInfo() {
+        BatChatTarget.Target target = BatChatTarget.findInstalled(this);
+        if (target != null) {
+            String name = target.displayName();
+            tvDetectedTarget.setText("已检测到：" + name);
+            tvTargetStatusFull.setText("已检测到 " + name + "（" + target.packageName + "）");
+        } else {
+            tvDetectedTarget.setText("未检测到蝙蝠聊天");
+            tvTargetStatusFull.setText("未检测到蝙蝠聊天，请先安装并登录");
+        }
+    }
+
+    private void applyBrandGuide() {
+        AccessibilityGuide.DeviceGuide guide = AccessibilityGuide.forDevice();
+        tvGuideBrand.setText("已识别：" + guide.brandLabel);
+        StringBuilder summary = new StringBuilder();
+        for (int i = 0; i < guide.steps.length; i++) {
+            if (i > 0) {
+                summary.append('\n');
+            }
+            summary.append(i + 1).append(". ").append(guide.steps[i]);
+        }
+        tvGuideStepsSummary.setText(summary.toString());
+        if (guide.restrictedNote.isEmpty()) {
+            tvGuideRestrictedSettings.setVisibility(View.GONE);
+        } else {
+            tvGuideRestrictedSettings.setText(guide.restrictedNote);
+            tvGuideRestrictedSettings.setVisibility(View.VISIBLE);
+        }
     }
 
     private boolean isAccessibilityEnabled() {
@@ -265,7 +484,7 @@ public class HomeActivity extends AppCompatActivity {
             if (TextUtils.isEmpty(enabled)) {
                 return false;
             }
-            ComponentName component = new ComponentName(this, AddAccessibilityService.class);
+            ComponentName component = AccessibilityGuide.serviceComponent(this);
             String full = component.flattenToString();
             String shortName = component.flattenToShortString();
             int accessibilityEnabled = Settings.Secure.getInt(
@@ -310,7 +529,7 @@ public class HomeActivity extends AppCompatActivity {
             tvAccessibilityStatusFull.setTextColor(0xFFBA1A1A);
             btnOpenAccessibility.setText("去开启");
             btnOpenAccessibility.setEnabled(true);
-            btnOpenAccessibilityFull.setText("去开启无障碍服务");
+            btnOpenAccessibilityFull.setText("打开无障碍设置");
             btnOpenAccessibilityFull.setEnabled(true);
             toolbar.setSubtitle("手机端自动化助手 · 请先开启服务");
         }
@@ -370,14 +589,245 @@ public class HomeActivity extends AppCompatActivity {
         if (tasks.isEmpty()) {
             return;
         }
-        new AlertDialog.Builder(this)
+        new MaterialAlertDialogBuilder(this)
                 .setTitle("清空列表")
                 .setMessage("确定清空列表中的 " + tasks.size() + " 个号码及结果吗？")
                 .setPositiveButton("清空", (dialog, which) -> {
                     tasks.clear();
+                    selectionMode = false;
+                    selectedIds.clear();
                     TaskStore.saveTasks(this, tasks);
                     renderTasks();
                     Toast.makeText(this, "已清空号码列表", Toast.LENGTH_SHORT).show();
+                })
+                .setNegativeButton("取消", null)
+                .show();
+    }
+
+    private void setSelectionMode(boolean enabled) {
+        if (automationActive && enabled) {
+            Toast.makeText(this, "任务运行中，请先暂停或停止后再修改列表", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        selectionMode = enabled && !tasks.isEmpty();
+        if (!selectionMode) {
+            selectedIds.clear();
+        }
+        renderTasks();
+    }
+
+    private void toggleSelectAll() {
+        if (automationActive || tasks.isEmpty()) {
+            return;
+        }
+        if (selectedIds.size() == tasks.size()) {
+            selectedIds.clear();
+        } else {
+            selectedIds.clear();
+            for (TaskStore.Task task : tasks) {
+                selectedIds.add(task.id);
+            }
+        }
+        renderTasks();
+    }
+
+    private void toggleTaskSelection(String id) {
+        if (!selectedIds.remove(id)) {
+            selectedIds.add(id);
+        }
+        renderTasks();
+    }
+
+    private void openSingleEditDialog(TaskStore.Task task) {
+        if (automationActive) {
+            Toast.makeText(this, "任务运行中，请先暂停或停止后再修改号码", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        showEditIdsDialog(
+                "修改号码",
+                "输入新的蝙蝠 ID，保存后会重置为待处理。",
+                task.id,
+                "蝙蝠 ID",
+                1,
+                tokens -> {
+                    String newId = tokens.get(0);
+                    if (task.id.equals(newId)) {
+                        return "";
+                    }
+                    for (TaskStore.Task other : tasks) {
+                        if (other != task && other.id.equals(newId)) {
+                            return "该号码已在列表中";
+                        }
+                    }
+                    task.id = newId;
+                    task.status = TaskStore.PENDING;
+                    task.detail = "";
+                    task.time = "";
+                    TaskStore.saveTasks(this, tasks);
+                    renderTasks();
+                    Toast.makeText(this, "已修改为 " + newId, Toast.LENGTH_SHORT).show();
+                    return "";
+                }
+        );
+    }
+
+    private void openBatchEditDialog() {
+        if (automationActive) {
+            Toast.makeText(this, "任务运行中，请先暂停或停止后再修改号码", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        final Set<String> selectedSnapshot = new LinkedHashSet<>(selectedIds);
+        final List<String> selectedOrder = new ArrayList<>();
+        for (TaskStore.Task task : tasks) {
+            if (selectedSnapshot.contains(task.id)) {
+                selectedOrder.add(task.id);
+            }
+        }
+        if (selectedOrder.isEmpty()) {
+            Toast.makeText(this, "请先选择要修改的号码", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        StringBuilder initial = new StringBuilder();
+        for (int i = 0; i < selectedOrder.size(); i++) {
+            if (i > 0) {
+                initial.append('\n');
+            }
+            initial.append(selectedOrder.get(i));
+        }
+        showEditIdsDialog(
+                "批量修改号码",
+                "已选 " + selectedOrder.size()
+                        + " 个号码。每行输入一个替换号码，数量保持一致，保存后会重置为待处理。",
+                initial.toString(),
+                "每行一个蝙蝠 ID",
+                selectedOrder.size(),
+                tokens -> {
+                    Set<String> replacements = new HashSet<>();
+                    for (String token : tokens) {
+                        if (!replacements.add(token)) {
+                            return "修改后的号码有重复：" + token;
+                        }
+                    }
+                    Set<String> untouched = new HashSet<>();
+                    for (TaskStore.Task task : tasks) {
+                        if (!selectedSnapshot.contains(task.id)) {
+                            untouched.add(task.id);
+                        }
+                    }
+                    for (String token : tokens) {
+                        if (untouched.contains(token)) {
+                            return "号码 " + token + " 已在未选中的列表中";
+                        }
+                    }
+                    int cursor = 0;
+                    for (TaskStore.Task task : tasks) {
+                        if (selectedSnapshot.contains(task.id)) {
+                            task.id = tokens.get(cursor++);
+                            task.status = TaskStore.PENDING;
+                            task.detail = "";
+                            task.time = "";
+                        }
+                    }
+                    selectionMode = false;
+                    selectedIds.clear();
+                    TaskStore.saveTasks(this, tasks);
+                    renderTasks();
+                    Toast.makeText(this, "已修改 " + tokens.size() + " 个号码",
+                            Toast.LENGTH_SHORT).show();
+                    return "";
+                }
+        );
+    }
+
+    private interface EditSubmitter {
+        String apply(List<String> tokens);
+    }
+
+    private void showEditIdsDialog(String title, String hint, String initialText,
+                                   String inputHint, int expectedCount,
+                                   final EditSubmitter submitter) {
+        View view = LayoutInflater.from(this)
+                .inflate(R.layout.dialog_edit_ids, null, false);
+        TextView tvTitle = view.findViewById(R.id.tvEditTitle);
+        TextView tvHint = view.findViewById(R.id.tvEditHint);
+        TextInputLayout inputLayout = view.findViewById(R.id.tilEditIds);
+        TextInputEditText input = view.findViewById(R.id.etEditIds);
+        TextView error = view.findViewById(R.id.tvEditError);
+
+        tvTitle.setText(title);
+        tvHint.setText(hint);
+        inputLayout.setHint(inputHint);
+        input.setText(initialText);
+        input.setSelection(input.getText() == null ? 0 : input.getText().length());
+
+        final AlertDialog dialog = new MaterialAlertDialogBuilder(this)
+                .setView(view)
+                .setPositiveButton("保存", null)
+                .setNegativeButton("取消", null)
+                .create();
+        dialog.setOnShowListener(ignored -> dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+                .setOnClickListener(v -> {
+                    String raw = input.getText() == null ? "" : input.getText().toString();
+                    List<String> tokens = TaskStore.splitInputTokens(raw);
+                    if (expectedCount > 0 && tokens.size() != expectedCount) {
+                        showEditError(error,
+                                "数量与需要修改的不一致：需要 " + expectedCount
+                                        + " 个，当前 " + tokens.size() + " 个");
+                        return;
+                    }
+                    if (tokens.isEmpty()) {
+                        showEditError(error, "请输入蝙蝠 ID");
+                        return;
+                    }
+                    for (String token : tokens) {
+                        if (!TaskStore.isValidId(token)) {
+                            showEditError(error, "包含无效号码：" + token
+                                    + "（仅支持 4–15 位数字）");
+                            return;
+                        }
+                    }
+                    String message = submitter.apply(tokens);
+                    if (!TextUtils.isEmpty(message)) {
+                        showEditError(error, message);
+                        return;
+                    }
+                    dialog.dismiss();
+                }));
+        dialog.show();
+    }
+
+    private void showEditError(TextView error, String message) {
+        error.setText(message);
+        error.setVisibility(View.VISIBLE);
+    }
+
+    private void confirmDeleteSelected() {
+        if (automationActive) {
+            Toast.makeText(this, "任务运行中，请先暂停或停止后再删除号码", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        if (selectedIds.isEmpty()) {
+            Toast.makeText(this, "请先选择要删除的号码", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        final Set<String> snapshot = new LinkedHashSet<>(selectedIds);
+        new MaterialAlertDialogBuilder(this)
+                .setTitle("删除所选号码")
+                .setMessage("确定删除所选的 " + snapshot.size() + " 个号码吗？删除后无法恢复。")
+                .setPositiveButton("删除", (dialog, which) -> {
+                    List<TaskStore.Task> kept = new ArrayList<>();
+                    for (TaskStore.Task task : tasks) {
+                        if (!snapshot.contains(task.id)) {
+                            kept.add(task);
+                        }
+                    }
+                    tasks = kept;
+                    selectionMode = false;
+                    selectedIds.clear();
+                    TaskStore.saveTasks(this, tasks);
+                    renderTasks();
+                    Toast.makeText(this, "已删除 " + snapshot.size() + " 个号码",
+                            Toast.LENGTH_SHORT).show();
                 })
                 .setNegativeButton("取消", null)
                 .show();
@@ -511,7 +961,7 @@ public class HomeActivity extends AppCompatActivity {
             }
         }
 
-        AlertDialog.Builder builder = new AlertDialog.Builder(this)
+        AlertDialog.Builder builder = new MaterialAlertDialogBuilder(this)
                 .setTitle(parsed.ids.isEmpty() ? "未导入新号码" : "导入预览")
                 .setMessage(message.toString())
                 .setNegativeButton("取消", null);
@@ -548,7 +998,7 @@ public class HomeActivity extends AppCompatActivity {
     }
 
     private void showImportError(String message) {
-        new AlertDialog.Builder(this)
+        new MaterialAlertDialogBuilder(this)
                 .setTitle("导入失败")
                 .setMessage(message + "\n\n支持格式：TXT、CSV、XLSX、DOCX，文件最大 10MB。")
                 .setPositiveButton("查看导入规则", (dialog, which) -> showImportRulesDialog())
@@ -557,7 +1007,7 @@ public class HomeActivity extends AppCompatActivity {
     }
 
     private void showImportRulesDialog() {
-        new AlertDialog.Builder(this)
+        new MaterialAlertDialogBuilder(this)
                 .setTitle("导入格式说明")
                 .setMessage(
                         "支持格式\n"
@@ -590,13 +1040,11 @@ public class HomeActivity extends AppCompatActivity {
             return;
         }
 
-        String batPackage = BatChatTarget.resolveInstalledPackage(this);
-        Intent launchBat = batPackage == null
-                ? null : getPackageManager().getLaunchIntentForPackage(batPackage);
+        Intent launchBat = BatChatTarget.resolveLaunchIntent(this);
         if (launchBat == null) {
-            new AlertDialog.Builder(this)
-                    .setTitle("未安装蝙蝠聊天")
-                    .setMessage("手机上没有检测到受支持的蝙蝠聊天，请先安装并登录后再使用。")
+            new MaterialAlertDialogBuilder(this)
+                    .setTitle("未检测到蝙蝠聊天")
+                    .setMessage("手机上没有找到蝙蝠聊天。请确认已安装并登录；应用会优先识别官方包名，找不到时会按应用名称“蝙蝠聊天 / 蝙蝠”自动查找。")
                     .setPositiveButton("知道了", null)
                     .show();
             return;
@@ -649,7 +1097,6 @@ public class HomeActivity extends AppCompatActivity {
         try {
             navBottom.setSelectedItemId(R.id.nav_run);
             applySnapshot(AutomationBus.snapshot(), AutomationBus.logs());
-            launchBat.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             startActivity(launchBat);
         } catch (Exception exc) {
             AddAccessibilityService.requestStop();
@@ -657,9 +1104,202 @@ public class HomeActivity extends AppCompatActivity {
         }
     }
 
+    private void onCheckUpdateClicked() {
+        if (checkingUpdate || downloadingUpdate) {
+            return;
+        }
+        if (pendingUpdateFile != null && pendingUpdateFile.isFile()) {
+            installPendingUpdate();
+            return;
+        }
+        checkingUpdate = true;
+        btnCheckUpdate.setEnabled(false);
+        btnCheckUpdate.setText("正在检查…");
+        tvUpdateStatus.setText("正在检查更新");
+        tvUpdateHint.setText("正在连接 GitHub Releases…");
+        UpdateManager.checkLatest(this, (release, error) -> runOnUiThread(() -> {
+            if (isFinishing() || isDestroyed()) {
+                return;
+            }
+            checkingUpdate = false;
+            btnCheckUpdate.setEnabled(true);
+            btnCheckUpdate.setText("检查更新");
+            if (error != null) {
+                tvUpdateStatus.setText("检查失败");
+                tvUpdateHint.setText(error + "，请稍后重试");
+                Toast.makeText(this, error, Toast.LENGTH_LONG).show();
+                return;
+            }
+            String current = currentVersionName();
+            if (release == null || !UpdateManager.isNewerVersion(current, release.versionName)) {
+                availableUpdate = null;
+                tvUpdateStatus.setText("当前已是最新版本 v" + current);
+                tvUpdateHint.setText("已从 GitHub Releases 检查，当前版本无需更新。");
+                Toast.makeText(this, "当前已是最新版本", Toast.LENGTH_SHORT).show();
+                return;
+            }
+            availableUpdate = release;
+            tvUpdateStatus.setText("发现新版本 v" + release.versionName);
+            tvUpdateHint.setText("点击“立即更新”下载并安装");
+            btnCheckUpdate.setText("立即更新");
+            showUpdateAvailableDialog(release);
+        }));
+    }
+
+    private void showUpdateAvailableDialog(UpdateManager.ReleaseInfo release) {
+        String notes = release.notes == null ? "" : release.notes.trim();
+        if (notes.length() > 1200) {
+            notes = notes.substring(0, 1200) + "…";
+        }
+        String message = "当前版本：v" + currentVersionName()
+                + "\n最新版本：v" + release.versionName
+                + (notes.isEmpty() ? "" : "\n\n更新内容：\n" + notes);
+        MaterialAlertDialogBuilder builder = new MaterialAlertDialogBuilder(this)
+                .setTitle("发现新版本 v" + release.versionName)
+                .setMessage(message)
+                .setPositiveButton("立即更新", (dialog, which) -> startUpdateDownload(release))
+                .setNegativeButton("稍后", null);
+        if (!release.htmlUrl.isEmpty()) {
+            builder.setNeutralButton("发布页", (dialog, which) -> openReleasePage(release.htmlUrl));
+        }
+        builder.show();
+    }
+
+    private void openReleasePage(String url) {
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+        } catch (Exception exc) {
+            Toast.makeText(this, "无法打开浏览器", Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private void startUpdateDownload(UpdateManager.ReleaseInfo release) {
+        if (downloadingUpdate) {
+            return;
+        }
+        downloadingUpdate = true;
+        btnCheckUpdate.setEnabled(false);
+        btnCheckUpdate.setText("下载中 0%");
+        tvUpdateStatus.setText("正在下载 v" + release.versionName);
+        tvUpdateHint.setText("请保持网络连接，下载完成后会校验更新包");
+        UpdateManager.download(this, release, new UpdateManager.DownloadCallback() {
+            @Override
+            public void onProgress(int percent, long downloaded, long total) {
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed() || !downloadingUpdate) {
+                        return;
+                    }
+                    if (percent >= 0) {
+                        btnCheckUpdate.setText("下载中 " + percent + "%");
+                        if (total > 0) {
+                            tvUpdateHint.setText("已下载 " + formatBytes(downloaded)
+                                    + " / " + formatBytes(total));
+                        }
+                    } else {
+                        btnCheckUpdate.setText("下载中…");
+                        tvUpdateHint.setText("已下载 " + formatBytes(downloaded));
+                    }
+                });
+            }
+
+            @Override
+            public void onComplete(File apkFile) {
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) {
+                        return;
+                    }
+                    downloadingUpdate = false;
+                    pendingUpdateFile = apkFile;
+                    btnCheckUpdate.setEnabled(true);
+                    btnCheckUpdate.setText("安装更新");
+                    tvUpdateStatus.setText("新版本 v" + release.versionName + " 已下载");
+                    tvUpdateHint.setText("正在打开系统安装器…");
+                    installPendingUpdate();
+                });
+            }
+
+            @Override
+            public void onError(String message) {
+                runOnUiThread(() -> {
+                    if (isFinishing() || isDestroyed()) {
+                        return;
+                    }
+                    downloadingUpdate = false;
+                    btnCheckUpdate.setEnabled(true);
+                    btnCheckUpdate.setText("重试下载");
+                    tvUpdateStatus.setText("下载失败");
+                    tvUpdateHint.setText(message + "，请检查网络后重试");
+                    Toast.makeText(HomeActivity.this, message, Toast.LENGTH_LONG).show();
+                });
+            }
+        });
+    }
+
+    private void installPendingUpdate() {
+        if (pendingUpdateFile == null || !pendingUpdateFile.isFile()) {
+            pendingUpdateFile = null;
+            return;
+        }
+        if (!UpdateManager.canInstallPackages(this)) {
+            tvUpdateHint.setText("请先允许“安装未知应用”，返回后点击“安装更新”");
+            if (!UpdateManager.openUnknownSourcesSettings(this)) {
+                Toast.makeText(this, "无法打开安装权限设置，请手动在系统设置中允许",
+                        Toast.LENGTH_LONG).show();
+            }
+            return;
+        }
+        String verifyError = UpdateManager.verifyApk(this, pendingUpdateFile);
+        if (!verifyError.isEmpty()) {
+            pendingUpdateFile = null;
+            tvUpdateStatus.setText("更新包不可用");
+            tvUpdateHint.setText(verifyError + "，请重新检查更新");
+            btnCheckUpdate.setText("检查更新");
+            Toast.makeText(this, verifyError, Toast.LENGTH_LONG).show();
+            return;
+        }
+        try {
+            startActivity(UpdateManager.buildInstallIntent(this, pendingUpdateFile));
+            tvUpdateHint.setText("已打开系统安装器，请按提示完成安装");
+        } catch (Exception exc) {
+            tvUpdateHint.setText("无法调起系统安装器：" + exc.getMessage());
+            Toast.makeText(this, "无法打开系统安装器，请检查安装未知应用权限",
+                    Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void refreshPendingUpdateUi() {
+        if (downloadingUpdate || pendingUpdateFile == null || !pendingUpdateFile.isFile()) {
+            return;
+        }
+        btnCheckUpdate.setEnabled(true);
+        btnCheckUpdate.setText("安装更新");
+        tvUpdateStatus.setText("新版本更新包已下载");
+        tvUpdateHint.setText(UpdateManager.canInstallPackages(this)
+                ? "点击“安装更新”打开系统安装器"
+                : "请先允许“安装未知应用”，返回后点击“安装更新”");
+    }
+
+    private String formatBytes(long bytes) {
+        if (bytes >= 1024L * 1024L) {
+            return String.format(java.util.Locale.ROOT, "%.1f MB",
+                    bytes / (1024.0 * 1024.0));
+        }
+        if (bytes >= 1024L) {
+            return String.format(java.util.Locale.ROOT, "%.0f KB", bytes / 1024.0);
+        }
+        return bytes + " B";
+    }
+
     private void applySnapshot(AutomationBus.Snapshot snapshot, List<String> logs) {
         String state = snapshot.state == null ? AutomationBus.IDLE : snapshot.state;
         boolean active = !AutomationBus.IDLE.equals(state);
+        boolean activeChanged = automationActive != active;
+        automationActive = active;
+        if (active && selectionMode) {
+            selectionMode = false;
+            selectedIds.clear();
+            activeChanged = true;
+        }
         boolean running = AutomationBus.RUNNING.equals(state)
                 || AutomationBus.PAUSING.equals(state)
                 || AutomationBus.PAUSED.equals(state);
@@ -699,7 +1339,7 @@ public class HomeActivity extends AppCompatActivity {
             } else if ("运行完成".equals(headline) || "已停止".equals(headline)) {
                 tvRunStep.setText("可以在“任务”页查看每个号码的处理结果");
             } else {
-                tvRunStep.setText("请查看运行记录或重新开始任务");
+                tvRunStep.setText("请检查任务列表后重新开始");
             }
         }
 
@@ -739,17 +1379,24 @@ public class HomeActivity extends AppCompatActivity {
         etIds.setEnabled(!active);
         btnAddIds.setEnabled(!active);
         btnImport.setEnabled(!active);
-        btnResetFailed.setEnabled(!active);
-        btnClear.setEnabled(!active);
+        btnManage.setEnabled(!active);
+        btnSelectAll.setEnabled(!active && !tasks.isEmpty());
+        btnEditSelected.setEnabled(!active && !selectedIds.isEmpty());
+        btnDeleteSelected.setEnabled(!active && !selectedIds.isEmpty());
+        btnResetFailed.setEnabled(!active && !tasks.isEmpty());
+        btnClear.setEnabled(!active && !tasks.isEmpty());
         tilInterval.setEnabled(!active);
         etInterval.setEnabled(!active);
         tilMessage.setEnabled(!active);
         etMessage.setEnabled(!active);
         switchDryRun.setEnabled(!active);
 
-        if (snapshot.taskRevision != lastTaskRevision) {
+        boolean revisionChanged = snapshot.taskRevision != lastTaskRevision;
+        if (revisionChanged) {
             lastTaskRevision = snapshot.taskRevision;
             tasks = TaskStore.loadTasks(this);
+        }
+        if (revisionChanged || activeChanged) {
             renderTasks();
         }
         if (snapshot.lastOutcomeRevision == 0 || AutomationBus.IDLE.equals(state)) {
@@ -760,37 +1407,56 @@ public class HomeActivity extends AppCompatActivity {
     private void renderTasks() {
         taskContainer.removeAllViews();
         int pending = 0;
-        int finished = 0;
+        Set<String> currentIds = new HashSet<>();
         for (TaskStore.Task task : tasks) {
+            currentIds.add(task.id);
             if (TaskStore.PENDING.equals(task.status)) {
                 pending++;
             }
-            if (TaskStore.isFinishedStatus(task.status)) {
-                finished++;
-            }
+        }
+        selectedIds.retainAll(currentIds);
+        if (tasks.isEmpty()) {
+            selectionMode = false;
+            selectedIds.clear();
         }
         tvListSummary.setText("共 " + tasks.size() + " 个 · 待处理 " + pending + " 个");
+        btnManage.setVisibility(tasks.isEmpty() ? View.GONE : View.VISIBLE);
+        btnManage.setEnabled(!automationActive);
+        btnManage.setText(selectionMode ? "完成" : "管理");
+        tvListTip.setVisibility(tasks.isEmpty() || selectionMode ? View.GONE : View.VISIBLE);
+        selectionBar.setVisibility(selectionMode ? View.VISIBLE : View.GONE);
+        normalActions.setVisibility(selectionMode ? View.GONE : View.VISIBLE);
+        selectionActions.setVisibility(selectionMode ? View.VISIBLE : View.GONE);
+        tvSelectionCount.setText("已选 " + selectedIds.size() + " 项");
+        boolean allSelected = !tasks.isEmpty() && selectedIds.size() == tasks.size();
+        btnSelectAll.setText(allSelected ? "取消全选" : "全选");
+        btnSelectAll.setEnabled(!automationActive && !tasks.isEmpty());
+        btnEditSelected.setEnabled(!automationActive && !selectedIds.isEmpty());
+        btnDeleteSelected.setEnabled(!automationActive && !selectedIds.isEmpty());
+        btnResetFailed.setEnabled(!automationActive && !tasks.isEmpty());
+        btnClear.setEnabled(!automationActive && !tasks.isEmpty());
 
         if (tasks.isEmpty()) {
             LinearLayout empty = new LinearLayout(this);
             empty.setOrientation(LinearLayout.VERTICAL);
             empty.setGravity(Gravity.CENTER);
-            empty.setPadding(dp(12), dp(24), dp(12), dp(18));
+            empty.setPadding(dp(12), dp(22), dp(12), dp(16));
 
             TextView title = new TextView(this);
             title.setText("还没有号码");
-            title.setTextColor(0xFF111827);
+            title.setTextColor(0xFF0F172A);
             title.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
             title.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
             empty.addView(title);
 
             TextView hint = new TextView(this);
-            hint.setText("在上方粘贴 ID 后点击“添加到列表”");
-            hint.setTextColor(0xFF5E6B7B);
+            hint.setText("粘贴 ID 或导入文件；添加后可点击号码修改，\n也可以点击“管理”批量编辑或删除");
+            hint.setGravity(Gravity.CENTER);
+            hint.setTextColor(0xFF64748B);
             hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
             LinearLayout.LayoutParams hintParams = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            hintParams.topMargin = dp(4);
+            hintParams.topMargin = dp(6);
             empty.addView(hint, hintParams);
             taskContainer.addView(empty);
             return;
@@ -803,7 +1469,7 @@ public class HomeActivity extends AppCompatActivity {
         if (tasks.size() > limit) {
             TextView more = new TextView(this);
             more.setText("仅显示前 " + limit + " 个，共 " + tasks.size() + " 个；其余号码仍会按顺序处理");
-            more.setTextColor(0xFF5E6B7B);
+            more.setTextColor(0xFF64748B);
             more.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
             more.setGravity(Gravity.CENTER);
             more.setPadding(dp(8), dp(10), dp(8), dp(4));
@@ -812,13 +1478,13 @@ public class HomeActivity extends AppCompatActivity {
     }
 
     private View buildTaskRow(int index, TaskStore.Task task) {
+        boolean selected = selectionMode && selectedIds.contains(task.id);
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.VERTICAL);
-        GradientDrawable rowBg = new GradientDrawable();
-        rowBg.setColor(0xFFF8FAFD);
-        rowBg.setCornerRadius(dp(14));
-        rowBg.setStroke(dp(1), 0xFFE5EBF4);
-        row.setBackground(rowBg);
+        row.setBackgroundResource(selected
+                ? R.drawable.bg_task_row_selected : R.drawable.bg_task_row);
+        row.setClickable(true);
+        row.setFocusable(true);
         row.setPadding(dp(12), dp(10), dp(12), dp(10));
         LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -829,21 +1495,34 @@ public class HomeActivity extends AppCompatActivity {
         top.setOrientation(LinearLayout.HORIZONTAL);
         top.setGravity(Gravity.CENTER_VERTICAL);
 
-        TextView indexView = new TextView(this);
-        indexView.setText(String.valueOf(index));
-        indexView.setTextColor(0xFF1B5BFF);
-        indexView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        indexView.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
-        indexView.setGravity(Gravity.CENTER);
-        GradientDrawable indexBg = new GradientDrawable();
-        indexBg.setColor(0xFFDDE7FF);
-        indexBg.setShape(GradientDrawable.OVAL);
-        indexView.setBackground(indexBg);
-        top.addView(indexView, new LinearLayout.LayoutParams(dp(28), dp(28)));
+        if (selectionMode) {
+            FrameLayout selector = new FrameLayout(this);
+            selector.setBackgroundResource(R.drawable.bg_selection_circle);
+            selector.setSelected(selected);
+            selector.setContentDescription(selected ? "已选择" : "未选择");
+            ImageView check = new ImageView(this);
+            check.setImageResource(R.drawable.ic_check);
+            check.setVisibility(selected ? View.VISIBLE : View.INVISIBLE);
+            selector.addView(check, new FrameLayout.LayoutParams(
+                    dp(16), dp(16), Gravity.CENTER));
+            top.addView(selector, new LinearLayout.LayoutParams(dp(24), dp(24)));
+        } else {
+            TextView indexView = new TextView(this);
+            indexView.setText(String.valueOf(index));
+            indexView.setTextColor(0xFF1E5BFF);
+            indexView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+            indexView.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
+            indexView.setGravity(Gravity.CENTER);
+            GradientDrawable indexBg = new GradientDrawable();
+            indexBg.setColor(0xFFE4EDFF);
+            indexBg.setShape(GradientDrawable.OVAL);
+            indexView.setBackground(indexBg);
+            top.addView(indexView, new LinearLayout.LayoutParams(dp(28), dp(28)));
+        }
 
         TextView idView = new TextView(this);
         idView.setText(task.id);
-        idView.setTextColor(0xFF111827);
+        idView.setTextColor(0xFF0F172A);
         idView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         idView.setTypeface(Typeface.DEFAULT, Typeface.BOLD);
         LinearLayout.LayoutParams idParams = new LinearLayout.LayoutParams(
@@ -863,16 +1542,27 @@ public class HomeActivity extends AppCompatActivity {
         chip.setBackground(chipBg);
         chip.setPadding(dp(9), dp(4), dp(9), dp(4));
         top.addView(chip);
+
+        if (!selectionMode) {
+            ImageView chevron = new ImageView(this);
+            chevron.setImageResource(R.drawable.ic_chevron_right);
+            chevron.setAlpha(0.8f);
+            chevron.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+            LinearLayout.LayoutParams chevronParams = new LinearLayout.LayoutParams(
+                    dp(18), dp(18));
+            chevronParams.leftMargin = dp(2);
+            top.addView(chevron, chevronParams);
+        }
         row.addView(top);
 
         if (!TextUtils.isEmpty(task.detail)) {
             TextView detailView = new TextView(this);
             detailView.setText(task.detail);
-            detailView.setTextColor(0xFF5E6B7B);
+            detailView.setTextColor(0xFF64748B);
             detailView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
             LinearLayout.LayoutParams detailParams = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            detailParams.leftMargin = dp(38);
+            detailParams.leftMargin = dp(selectionMode ? 34 : 38);
             detailParams.topMargin = dp(5);
             row.addView(detailView, detailParams);
         }
@@ -884,10 +1574,31 @@ public class HomeActivity extends AppCompatActivity {
             timeView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
             LinearLayout.LayoutParams timeParams = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-            timeParams.leftMargin = dp(38);
+            timeParams.leftMargin = dp(selectionMode ? 34 : 38);
             timeParams.topMargin = dp(3);
             row.addView(timeView, timeParams);
         }
+        row.setOnClickListener(v -> {
+            if (selectionMode) {
+                toggleTaskSelection(task.id);
+            } else {
+                openSingleEditDialog(task);
+            }
+        });
+        row.setOnLongClickListener(v -> {
+            if (automationActive) {
+                Toast.makeText(this, "任务运行中，请先暂停或停止后再修改列表",
+                        Toast.LENGTH_SHORT).show();
+                return true;
+            }
+            if (!selectionMode) {
+                selectionMode = true;
+                selectedIds.clear();
+                selectedIds.add(task.id);
+                renderTasks();
+            }
+            return true;
+        });
         return row;
     }
 

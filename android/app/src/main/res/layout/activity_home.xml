@@ -91,6 +91,15 @@
                                 android:text="未开启"
                                 android:textColor="@color/text_secondary"
                                 android:textSize="12sp" />
+
+                            <TextView
+                                android:id="@+id/tvDetectedTarget"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="1dp"
+                                android:text="正在检测蝙蝠聊天…"
+                                android:textColor="@color/text_secondary"
+                                android:textSize="11sp" />
                         </LinearLayout>
 
                         <com.google.android.material.button.MaterialButton
@@ -181,7 +190,7 @@
                             app:boxCornerRadiusTopStart="16dp"
                             app:boxStrokeColor="@color/primary"
                             app:hintTextColor="@color/primary"
-                            app:placeholderText="例如：10001001">
+                            app:placeholderText="每行一个，例如 10001001">
 
                             <com.google.android.material.textfield.TextInputEditText
                                 android:id="@+id/etIds"
@@ -190,7 +199,7 @@
                                 android:gravity="top|start"
                                 android:importantForAutofill="no"
                                 android:inputType="textMultiLine"
-                                android:minHeight="112dp"
+                                android:minHeight="92dp"
                                 android:paddingTop="12dp"
                                 android:textColor="@color/text_primary"
                                 android:textColorHint="#94A3B8"
@@ -248,36 +257,119 @@
                             android:textColor="@color/primary"
                             android:textSize="12sp" />
 
-                        <View
-                            android:layout_width="match_parent"
-                            android:layout_height="1dp"
-                            android:layout_marginTop="18dp"
-                            android:background="@color/border" />
+                    </LinearLayout>
+                </com.google.android.material.card.MaterialCardView>
+
+                <com.google.android.material.card.MaterialCardView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    app:cardBackgroundColor="@color/surface_card"
+                    app:cardCornerRadius="24dp"
+                    app:cardElevation="0dp"
+                    app:strokeColor="@color/border"
+                    app:strokeWidth="1dp">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:padding="18dp">
 
                         <LinearLayout
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:layout_marginTop="16dp"
                             android:gravity="center_vertical"
                             android:orientation="horizontal">
 
-                            <TextView
+                            <LinearLayout
                                 android:layout_width="0dp"
                                 android:layout_height="wrap_content"
                                 android:layout_weight="1"
-                                android:text="号码列表"
-                                android:textColor="@color/text_primary"
-                                android:textSize="16sp"
-                                android:textStyle="bold" />
+                                android:orientation="vertical">
+
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="号码列表"
+                                    android:textColor="@color/text_primary"
+                                    android:textSize="17sp"
+                                    android:textStyle="bold" />
+
+                                <TextView
+                                    android:id="@+id/tvListSummary"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="2dp"
+                                    android:text="共 0 个 · 待处理 0 个"
+                                    android:textColor="@color/text_secondary"
+                                    android:textSize="12sp" />
+                            </LinearLayout>
+
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/btnManage"
+                                style="@style/Widget.Material3.Button.TextButton"
+                                android:layout_width="wrap_content"
+                                android:layout_height="40dp"
+                                android:insetTop="0dp"
+                                android:insetBottom="0dp"
+                                android:minWidth="60dp"
+                                android:paddingStart="10dp"
+                                android:paddingEnd="10dp"
+                                android:text="管理"
+                                android:textColor="@color/primary"
+                                android:textSize="13sp"
+                                android:visibility="gone" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:id="@+id/selectionBar"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="10dp"
+                            android:background="@drawable/bg_guide_info"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal"
+                            android:paddingStart="10dp"
+                            android:paddingTop="2dp"
+                            android:paddingEnd="4dp"
+                            android:paddingBottom="2dp"
+                            android:visibility="gone">
 
                             <TextView
-                                android:id="@+id/tvListSummary"
-                                android:layout_width="wrap_content"
+                                android:id="@+id/tvSelectionCount"
+                                android:layout_width="0dp"
                                 android:layout_height="wrap_content"
-                                android:text="共 0 个"
-                                android:textColor="@color/text_secondary"
-                                android:textSize="12sp" />
+                                android:layout_weight="1"
+                                android:text="已选 0 项"
+                                android:textColor="@color/primary"
+                                android:textSize="13sp"
+                                android:textStyle="bold" />
+
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/btnSelectAll"
+                                style="@style/Widget.Material3.Button.TextButton"
+                                android:layout_width="wrap_content"
+                                android:layout_height="36dp"
+                                android:insetTop="0dp"
+                                android:insetBottom="0dp"
+                                android:minWidth="60dp"
+                                android:paddingStart="8dp"
+                                android:paddingEnd="8dp"
+                                android:text="全选"
+                                android:textColor="@color/primary"
+                                android:textSize="13sp" />
                         </LinearLayout>
+
+                        <TextView
+                            android:id="@+id/tvListTip"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:text="点击号码可修改；点击“管理”可批量编辑或删除"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="11sp"
+                            android:visibility="gone" />
 
                         <LinearLayout
                             android:id="@+id/taskContainer"
@@ -287,6 +379,7 @@
                             android:orientation="vertical" />
 
                         <LinearLayout
+                            android:id="@+id/normalActions"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="10dp"
@@ -318,6 +411,51 @@
                                 android:insetTop="0dp"
                                 android:insetBottom="0dp"
                                 android:text="清空"
+                                android:textColor="@color/danger_content"
+                                android:textSize="13sp"
+                                app:cornerRadius="14dp"
+                                app:icon="@drawable/ic_delete"
+                                app:iconSize="18dp"
+                                app:iconTint="@color/danger_content"
+                                app:strokeColor="@color/danger_outline" />
+                        </LinearLayout>
+
+                        <LinearLayout
+                            android:id="@+id/selectionActions"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="10dp"
+                            android:orientation="horizontal"
+                            android:visibility="gone">
+
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/btnEditSelected"
+                                style="@style/Widget.Material3.Button.TonalButton"
+                                android:layout_width="0dp"
+                                android:layout_height="46dp"
+                                android:layout_weight="1"
+                                android:insetTop="0dp"
+                                android:insetBottom="0dp"
+                                android:text="修改所选"
+                                android:textSize="13sp"
+                                app:cornerRadius="14dp"
+                                app:icon="@drawable/ic_edit"
+                                app:iconSize="18dp"
+                                app:iconTint="@color/primary" />
+
+                            <Space
+                                android:layout_width="8dp"
+                                android:layout_height="1dp" />
+
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/btnDeleteSelected"
+                                style="@style/Widget.Material3.Button.OutlinedButton"
+                                android:layout_width="0dp"
+                                android:layout_height="46dp"
+                                android:layout_weight="1"
+                                android:insetTop="0dp"
+                                android:insetBottom="0dp"
+                                android:text="删除所选"
                                 android:textColor="@color/danger_content"
                                 android:textSize="13sp"
                                 app:cornerRadius="14dp"
@@ -535,14 +673,30 @@
                     app:cardElevation="0dp"
                     app:strokeWidth="0dp">
 
-                    <TextView
+                    <LinearLayout
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:lineSpacingExtra="3dp"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal"
                         android:padding="14dp"
-                        android:text="遇到安全验证时，程序会自动暂停并停留在当前页面。请先在手机上完成验证，再点击悬浮条或本页的“继续”。"
-                        android:textColor="@color/text_secondary"
-                        android:textSize="12sp" />
+                        >
+
+                        <ImageView
+                            android:layout_width="20dp"
+                            android:layout_height="20dp"
+                            android:importantForAccessibility="no"
+                            android:src="@drawable/ic_info" />
+
+                        <TextView
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="10dp"
+                            android:layout_weight="1"
+                            android:lineSpacingExtra="3dp"
+                            android:text="遇到安全验证时，程序会自动暂停并停留在当前页面。请先在手机上完成验证，再点击悬浮条或本页的“继续”。"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="12sp" />
+                    </LinearLayout>
                 </com.google.android.material.card.MaterialCardView>
             </LinearLayout>
         </androidx.core.widget.NestedScrollView>
@@ -677,7 +831,7 @@
                     android:layout_marginStart="4dp"
                     android:layout_marginTop="20dp"
                     android:layout_marginBottom="8dp"
-                    android:text="无障碍服务"
+                    android:text="无障碍与权限"
                     android:textColor="@color/text_secondary"
                     android:textSize="13sp"
                     android:textStyle="bold" />
@@ -743,33 +897,174 @@
                         </LinearLayout>
 
                         <TextView
+                            android:id="@+id/tvTargetStatusFull"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
+                            android:layout_marginTop="10dp"
+                            android:text="正在检测蝙蝠聊天…"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="12sp" />
+
+                        <TextView
+                            android:id="@+id/tvGuideBrand"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
                             android:layout_marginTop="12dp"
+                            android:background="@drawable/bg_guide_info"
+                            android:paddingStart="11dp"
+                            android:paddingTop="5dp"
+                            android:paddingEnd="11dp"
+                            android:paddingBottom="5dp"
+                            android:text="已识别手机类型"
+                            android:textColor="@color/primary"
+                            android:textSize="12sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/tvGuideStepsSummary"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="10dp"
+                            android:lineSpacingExtra="3dp"
+                            android:text="正在识别手机系统并生成开启步骤…"
+                            android:textColor="@color/text_secondary"
+                            android:textSize="12sp" />
+
+                        <TextView
+                            android:id="@+id/tvGuideRestrictedSettings"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="10dp"
+                            android:background="@drawable/bg_guide_warning"
                             android:lineSpacingExtra="2dp"
-                            android:text="开启后，程序才能读取蝙蝠聊天界面并自动完成点击。"
+                            android:padding="11dp"
+                            android:text=""
+                            android:textColor="@color/warning"
+                            android:textSize="12sp"
+                            android:visibility="gone" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnOpenAccessibilityFull"
+                            style="@style/Widget.Material3.Button"
+                            android:layout_width="match_parent"
+                            android:layout_height="50dp"
+                            android:layout_marginTop="12dp"
+                            android:insetTop="0dp"
+                            android:insetBottom="0dp"
+                            android:text="打开无障碍设置"
+                            android:textColor="#FFFFFF"
+                            app:cornerRadius="16dp"
+                            app:icon="@drawable/ic_shield"
+                            app:iconTint="#FFFFFF" />
+
+                        <com.google.android.material.button.MaterialButton
+                            android:id="@+id/btnOpenAppInfoFull"
+                            style="@style/Widget.Material3.Button.TonalButton"
+                            android:layout_width="match_parent"
+                            android:layout_height="46dp"
+                            android:layout_marginTop="8dp"
+                            android:insetTop="0dp"
+                            android:insetBottom="0dp"
+                            android:text="打开应用信息（允许受限设置）"
+                            app:cornerRadius="15dp" />
+                    </LinearLayout>
+                </com.google.android.material.card.MaterialCardView>
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="4dp"
+                    android:layout_marginTop="20dp"
+                    android:layout_marginBottom="8dp"
+                    android:text="应用更新"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+
+                <com.google.android.material.card.MaterialCardView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    app:cardBackgroundColor="@color/surface_card"
+                    app:cardCornerRadius="24dp"
+                    app:cardElevation="0dp"
+                    app:strokeColor="@color/border"
+                    app:strokeWidth="1dp">
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:padding="18dp">
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <FrameLayout
+                                android:layout_width="42dp"
+                                android:layout_height="42dp"
+                                android:background="@drawable/bg_icon_primary">
+
+                                <ImageView
+                                    android:layout_width="22dp"
+                                    android:layout_height="22dp"
+                                    android:layout_gravity="center"
+                                    android:importantForAccessibility="no"
+                                    android:src="@drawable/ic_update" />
+                            </FrameLayout>
+
+                            <LinearLayout
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="12dp"
+                                android:layout_weight="1"
+                                android:orientation="vertical">
+
+                                <TextView
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:text="检查新版本"
+                                    android:textColor="@color/text_primary"
+                                    android:textSize="15sp"
+                                    android:textStyle="bold" />
+
+                                <TextView
+                                    android:id="@+id/tvUpdateStatus"
+                                    android:layout_width="wrap_content"
+                                    android:layout_height="wrap_content"
+                                    android:layout_marginTop="2dp"
+                                    android:text="当前版本 v1.2.0"
+                                    android:textColor="@color/text_secondary"
+                                    android:textSize="12sp" />
+                            </LinearLayout>
+                        </LinearLayout>
+
+                        <TextView
+                            android:id="@+id/tvUpdateHint"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="10dp"
+                            android:lineSpacingExtra="2dp"
+                            android:text="从 GitHub Releases 检查更新，下载后由系统安装器完成覆盖安装。更新包会校验应用身份、版本号和 SHA-256。"
                             android:textColor="@color/text_secondary"
                             android:textSize="12sp" />
 
                         <com.google.android.material.button.MaterialButton
-                            android:id="@+id/btnOpenAccessibilityFull"
+                            android:id="@+id/btnCheckUpdate"
                             style="@style/Widget.Material3.Button.TonalButton"
                             android:layout_width="match_parent"
                             android:layout_height="48dp"
                             android:layout_marginTop="12dp"
                             android:insetTop="0dp"
                             android:insetBottom="0dp"
-                            android:text="去开启无障碍服务"
-                            app:cornerRadius="15dp" />
-
-                        <TextView
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="12dp"
-                            android:lineSpacingExtra="2dp"
-                            android:text="小米 / HyperOS 提示“受限设置”时：进入系统“应用信息”页，点击右上角菜单选择“允许受限设置”，再回来开启服务。"
-                            android:textColor="@color/text_secondary"
-                            android:textSize="12sp" />
+                            android:text="检查更新"
+                            android:textSize="14sp"
+                            app:cornerRadius="15dp"
+                            app:icon="@drawable/ic_update"
+                            app:iconSize="18dp"
+                            app:iconTint="@color/primary" />
                     </LinearLayout>
                 </com.google.android.material.card.MaterialCardView>
 

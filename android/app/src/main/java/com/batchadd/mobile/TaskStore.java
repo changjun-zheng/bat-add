@@ -191,6 +191,25 @@ public final class TaskStore {
         return result;
     }
 
+    public static boolean isValidId(String value) {
+        return value != null && ID_PATTERN.matcher(value.trim()).matches();
+    }
+
+    public static List<String> splitInputTokens(String text) {
+        List<String> tokens = new ArrayList<>();
+        if (text == null) {
+            return tokens;
+        }
+        String clean = text.replace("\uFEFF", "");
+        for (String token : SPLIT_PATTERN.split(clean)) {
+            String value = token.trim();
+            if (!value.isEmpty()) {
+                tokens.add(value);
+            }
+        }
+        return tokens;
+    }
+
     public static String nowTime() {
         return new SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(new Date());
     }

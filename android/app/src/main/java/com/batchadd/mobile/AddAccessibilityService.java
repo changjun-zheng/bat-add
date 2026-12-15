@@ -978,13 +978,11 @@ public class AddAccessibilityService extends AccessibilityService {
     }
 
     private void launchBatChat() throws AutomationException {
-        String packageName = BatChatTarget.resolveInstalledPackage(this);
-        Intent intent = packageName == null ? null
-                : getPackageManager().getLaunchIntentForPackage(packageName);
+        Intent intent = BatChatTarget.resolveLaunchIntent(this);
         if (intent == null) {
             throw new AutomationException("手机上未安装受支持的蝙蝠聊天");
         }
-        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+        intent.addFlags(Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
         try {
             startActivity(intent);
         } catch (Exception exc) {
