@@ -1089,18 +1089,6 @@ public class HomeActivity extends AppCompatActivity {
         if (!AutomationBus.IDLE.equals(snapshot.state)) {
             return;
         }
-        long cooldownLeftMs = TaskStore.loadRiskCooldownUntil(this) - System.currentTimeMillis();
-        if (cooldownLeftMs > 0) {
-            long minutes = (cooldownLeftMs + 59999L) / 60000L;
-            Toast.makeText(this, "风控冷却中：还需约 " + minutes + " 分钟才能再次开始，请勿连续尝试",
-                    Toast.LENGTH_LONG).show();
-            return;
-        }
-        if (TaskStore.loadRiskDayCount(this) >= TaskStore.RISK_DAY_LIMIT) {
-            Toast.makeText(this, "今日已触发 " + TaskStore.RISK_DAY_LIMIT + " 次安全验证，已暂停到明天",
-                    Toast.LENGTH_LONG).show();
-            return;
-        }
         if (!isAccessibilityEnabled() || !AddAccessibilityService.isConnected()) {
             if (!isAccessibilityEnabled()) {
                 showEnableAccessibilityDialog();
@@ -1411,7 +1399,7 @@ public class HomeActivity extends AppCompatActivity {
             } else if ("运行完成".equals(headline) || "已停止".equals(headline)) {
                 tvRunStep.setText("可以在“任务”页查看每个号码的处理结果");
             } else if (headline != null && headline.contains("风控保护")) {
-                tvRunStep.setText("安全验证触发过多，已停止并进入冷却；冷却结束后可重新开始");
+                tvRunStep.setText("安全验证次数达到上限，已停止此号并继续下一个");
             } else {
                 tvRunStep.setText("请检查任务列表后重新开始");
             }

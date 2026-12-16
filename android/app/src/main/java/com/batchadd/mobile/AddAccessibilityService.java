@@ -37,8 +37,7 @@ import java.util.concurrent.TimeUnit;
 public class AddAccessibilityService extends AccessibilityService {
     private static final long TOAST_KEEP_MS = 9000L;
     private static final long VERIFICATION_CLEAR_GRACE_MS = 1200L;
-    private static final int MAX_VERIFICATIONS_PER_RUN = 2;
-    private static final long RISK_COOLDOWN_MS = 30L * 60L * 1000L;
+    private static final int MAX_VERIFICATIONS_PER_ACCOUNT = 2;
 
     private static final String[] RISK_KEYWORDS = {
             "操作频繁", "添加频繁", "添加过于频繁", "操作过于频繁", "请求太频繁",
@@ -209,10 +208,6 @@ public class AddAccessibilityService extends AccessibilityService {
         if (running) {
             return false;
         }
-        if (TaskStore.loadRiskCooldownUntil(context) > System.currentTimeMillis()
-                || TaskStore.loadRiskDayCount(context) >= TaskStore.RISK_DAY_LIMIT) {
-            return false;
-        }
         BatChatTarget.refresh(context);
         List<TaskStore.Task> tasks = TaskStore.loadTasks(context);
         TaskStore.normalizeStaleProcessing(tasks);
@@ -325,6 +320,8 @@ public class AddAccessibilityService extends AccessibilityService {
                 task.time = "";
                 saveAndPublish(context, tasks, false);
                 AutomationBus.setStep("正在处理 " + task.id + " …");
+                verificationCountThisRun = 0;
+                riskCooldownTriggered = false;
 
                 try {
                     Outcome outcome = processTask(task.id, settings);
@@ -337,12 +334,27 @@ public class AddAccessibilityService extends AccessibilityService {
                     processed++;
                     AutomationBus.setProgress(processed, total);
                 } catch (CancelledException exc) {
-                    task.status = TaskStore.PENDING;
-                    task.detail = riskCooldownTriggered ? "已触发风控保护，已停止整批" : "已手动停止";
-                    task.time = "";
-                    saveAndPublish(context, tasks, true);
-                    AutomationBus.log("已停止：" + task.id + " 保留为待处理");
-                    break;
+                    if (riskCooldownTriggered) {
+                        task.status = TaskStore.FAILED;
+                        task.detail = "安全验证次数达到上限，已停止此号并继续下一个";
+                        task.time = TaskStore.nowTime();
+                        saveAndPublish(context, tasks, true);
+                        AutomationBus.log(task.id + " → 失败：" + task.detail);
+                        processed++;
+                        AutomationBus.setProgress(processed, total);
+                        riskCooldownTriggered = false;
+                        verificationCountThisRun = 0;
+                        paused = false;
+                        pauseRequested = false;
+                        AutomationBus.setState(AutomationBus.RUNNING, "已停止此号，继续下一个");
+                    } else {
+                        task.status = TaskStore.PENDING;
+                        task.detail = "已手动停止";
+                        task.time = "";
+                        saveAndPublish(context, tasks, true);
+                        AutomationBus.log("已停止：" + task.id + " 保留为待处理");
+                        break;
+                    }
                 } catch (Exception exc) {
                     task.status = TaskStore.FAILED;
                     task.detail = safeMessage(exc);
@@ -391,10 +403,7 @@ public class AddAccessibilityService extends AccessibilityService {
             AutomationBus.bumpTaskRevision(false);
             AutomationBus.setCountdown("");
             AutomationBus.setProgress(processed, total);
-            if (riskCooldownTriggered) {
-                AutomationBus.setState(AutomationBus.IDLE,
-                        "风控保护已触发：本批连续 " + verificationCountThisRun + " 次安全验证，已停批并冷却");
-            } else if (stopRequested) {
+            if (stopRequested) {
                 AutomationBus.setState(AutomationBus.IDLE, "已停止");
             } else if (started) {
                 AutomationBus.setState(AutomationBus.IDLE, "运行完成");
@@ -645,11 +654,11 @@ public class AddAccessibilityService extends AccessibilityService {
             throw new AutomationException("搜索页面无响应");
         }
 
-        if (!fillInput(input, batId)) {
+        if (!fillInputSlow(input, batId)) {
             tapBounds(input);
             sleepInterruptible(260);
             input = waitForNodeByShortId("inputView", 1800, true);
-            if (input == null || !fillInput(input, batId)) {
+            if (input == null || !fillInputSlow(input, batId)) {
                 throw new AutomationException("无法输入蝙蝠 ID");
             }
         }
@@ -1674,10 +1683,10 @@ public class AddAccessibilityService extends AccessibilityService {
             verificationCountThisRun++;
             TaskStore.bumpRiskDayCount(getApplicationContext());
             AutomationBus.setState(AutomationBus.PAUSED,
-                    "检测到平台安全验证（本批第 " + verificationCountThisRun + " 次），请在手机上完成");
+                    "检测到平台安全验证（本号第 " + verificationCountThisRun + " 次），请在手机上完成");
             AutomationBus.log("已自动暂停：触发平台安全提示（手机界面显示：" + keyword + "）");
-            AutomationBus.log("本批第 " + verificationCountThisRun + " 次安全验证；同批第 "
-                    + MAX_VERIFICATIONS_PER_RUN + " 次完成后将停止整批并冷却");
+            AutomationBus.log("本号第 " + verificationCountThisRun + " 次安全验证；本号第 "
+                    + MAX_VERIFICATIONS_PER_ACCOUNT + " 次完成后将停止此号并继续下一个");
         }
         updateOverlayPauseLabel();
 
@@ -1714,8 +1723,7 @@ public class AddAccessibilityService extends AccessibilityService {
         if (stopRequested) {
             return;
         }
-        if (verificationCountThisRun >= MAX_VERIFICATIONS_PER_RUN
-                || TaskStore.loadRiskDayCount(getApplicationContext()) >= TaskStore.RISK_DAY_LIMIT) {
+        if (verificationCountThisRun >= MAX_VERIFICATIONS_PER_ACCOUNT) {
             enterRiskCooldown();
             return;
         }
@@ -1732,14 +1740,10 @@ public class AddAccessibilityService extends AccessibilityService {
 
     private void enterRiskCooldown() {
         riskCooldownTriggered = true;
-        stopRequested = true;
-        TaskStore.saveRiskCooldownUntil(getApplicationContext(),
-                System.currentTimeMillis() + RISK_COOLDOWN_MS);
-        int dayCount = TaskStore.loadRiskDayCount(getApplicationContext());
         AutomationBus.setState(AutomationBus.PAUSED,
-                "风控保护：本批已连续 " + verificationCountThisRun + " 次安全验证，已停止并进入冷却");
-        AutomationBus.log("风控保护已触发：本批连续 " + verificationCountThisRun
-                + " 次安全验证，停止整批并冷却 30 分钟（今日第 " + dayCount + " 次）");
+                "风控保护：本号已连续 " + verificationCountThisRun + " 次安全验证，已停止此号并继续下一个");
+        AutomationBus.log("风控保护已触发：本号连续 " + verificationCountThisRun
+                + " 次安全验证，停止此号并继续下一个");
         updateOverlayPauseLabel();
         throw new CancelledException();
     }
@@ -1797,6 +1801,31 @@ public class AddAccessibilityService extends AccessibilityService {
         Bundle arguments = new Bundle();
         arguments.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
         return input.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments);
+    }
+
+    private boolean fillInputSlow(AccessibilityNodeInfo input, String text) {
+        if (input == null || text == null) {
+            return false;
+        }
+        input.performAction(AccessibilityNodeInfo.ACTION_FOCUS);
+        Bundle clear = new Bundle();
+        clear.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "");
+        input.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, clear);
+        StringBuilder typed = new StringBuilder();
+        for (int i = 0; i < text.length(); i++) {
+            if (stopRequested) {
+                return false;
+            }
+            typed.append(text.charAt(i));
+            Bundle arguments = new Bundle();
+            arguments.putCharSequence(
+                    AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, typed.toString());
+            if (!input.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments)) {
+                return false;
+            }
+            SystemClock.sleep(70L + (long) (Math.random() * 60));
+        }
+        return true;
     }
 
     private boolean performEnter(AccessibilityNodeInfo input) {

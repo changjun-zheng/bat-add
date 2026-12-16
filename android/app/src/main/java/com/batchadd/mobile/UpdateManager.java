@@ -249,10 +249,41 @@ public final class UpdateManager {
                     <= PackageInfoCompat.getLongVersionCode(current)) {
                 return "更新包版本不高于当前版本";
             }
+            String archiveSign = signatureDigest(packageManager, apkFile.getAbsolutePath());
+            String currentSign = signatureDigest(packageManager, context.getPackageName());
+            if (!archiveSign.isEmpty() && !currentSign.isEmpty() && !archiveSign.equals(currentSign)) {
+                return "更新包签名与当前安装不一致（旧版为测试签名）：请先卸载旧版“蝙蝠加友”，再重新安装新版（会清空本地任务）";
+            }
         } catch (Exception exc) {
             return "更新包校验失败：" + friendlyError(exc);
         }
         return "";
+    }
+
+    private static String signatureDigest(PackageManager packageManager, String pathOrPackage) {
+        try {
+            android.content.pm.PackageInfo info = pathOrPackage.contains("/")
+                    ? packageManager.getPackageArchiveInfo(pathOrPackage,
+                            android.content.pm.PackageManager.GET_SIGNATURES)
+                    : packageManager.getPackageInfo(pathOrPackage,
+                            android.content.pm.PackageManager.GET_SIGNATURES);
+            android.content.pm.Signature[] signatures = info == null ? null : info.signatures;
+            if (signatures == null || signatures.length == 0) {
+                return "";
+            }
+            MessageDigest digest = MessageDigest.getInstance("SHA-256");
+            return hex(digest.digest(signatures[0].toByteArray()));
+        } catch (Exception ignored) {
+            return "";
+        }
+    }
+
+    private static String hex(byte[] bytes) {
+        StringBuilder out = new StringBuilder();
+        for (byte value : bytes) {
+            out.append(String.format(Locale.ROOT, "%02x", value & 0xff));
+        }
+        return out.toString();
     }
 
     public static void shutdown() {
