@@ -9,6 +9,7 @@ results/
 .research/
 .tmp_frames/
 .venv/
+AGENT_HANDOFF_*.md
 
 # Android / Gradle
 .gradle/
@@ -16,6 +17,8 @@ android/.gradle/
 android/build/
 android/app/build/
 android/local.properties
+android/keystore.properties
+android/keystore/
 *.iml
 *.apk
 *.aab

@@ -693,7 +693,7 @@
                             android:layout_marginStart="10dp"
                             android:layout_weight="1"
                             android:lineSpacingExtra="3dp"
-                            android:text="遇到安全验证时，程序会自动暂停并停留在当前页面。请先在手机上完成验证，再点击悬浮条或本页的“继续”。"
+                            android:text="遇到安全验证时，程序会自动暂停并停留在当前页面。请在手机上完成验证；同一批第 2 次验证完成后会停止整批并冷却 30 分钟。"
                             android:textColor="@color/text_secondary"
                             android:textSize="12sp" />
                     </LinearLayout>
@@ -819,7 +819,7 @@
                             android:layout_height="wrap_content"
                             android:layout_marginTop="12dp"
                             android:lineSpacingExtra="2dp"
-                            android:text="间隔可设置 3–3600 秒，默认 10 秒。正式使用时建议不低于 10 秒。"
+                            android:text="间隔可设置 3–3600 秒，默认 10 秒（实际等待会随机增加 0–20%）。正式使用时建议不低于 10 秒。"
                             android:textColor="@color/text_secondary"
                             android:textSize="12sp" />
                     </LinearLayout>
@@ -1093,7 +1093,7 @@
                         android:layout_height="wrap_content"
                         android:lineSpacingExtra="5dp"
                         android:padding="18dp"
-                        android:text="• 平台出现安全验证时会自动暂停，需人工完成后再点击“继续”\n• 程序不绕过验证码、风控或安全验证\n• 请遵守蝙蝠聊天用户协议，避免高频操作\n• 号码和结果仅保存在本机，不上传服务器"
+                        android:text="• 平台出现安全验证时会自动暂停，人工完成后自动继续\n• 同一批连续 2 次安全验证会停止整批并冷却 30 分钟\n• 程序不绕过验证码、风控或安全验证\n• 请遵守蝙蝠聊天用户协议，避免高频操作\n• 号码和结果仅保存在本机，不上传服务器"
                         android:textColor="@color/text_secondary"
                         android:textSize="12sp" />
                 </com.google.android.material.card.MaterialCardView>

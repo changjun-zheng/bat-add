@@ -2,6 +2,7 @@ package com.batchadd.mobile;
 
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.GestureDescription;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
@@ -35,6 +36,9 @@ import java.util.concurrent.TimeUnit;
 
 public class AddAccessibilityService extends AccessibilityService {
     private static final long TOAST_KEEP_MS = 9000L;
+    private static final long VERIFICATION_CLEAR_GRACE_MS = 1200L;
+    private static final int MAX_VERIFICATIONS_PER_RUN = 2;
+    private static final long RISK_COOLDOWN_MS = 30L * 60L * 1000L;
 
     private static final String[] RISK_KEYWORDS = {
             "操作频繁", "添加频繁", "添加过于频繁", "操作过于频繁", "请求太频繁",
@@ -52,14 +56,15 @@ public class AddAccessibilityService extends AccessibilityService {
     };
     private static final String[] SUCCESS_MARKERS = {
             "成功发送好友申请", "已提交好友申请", "已发送好友申请", "申请已提交",
-            "已申请添加", "发送好友申请", "已发送申请", "好友申请已发送", "添加成功", "等待验证"
+            "已申请添加", "发送好友申请", "已发送申请", "好友申请已发送", "申请发送成功",
+            "好友申请发送成功", "请求已发送", "添加成功", "等待验证"
     };
     private static final String[] FAILED_MARKERS = {
             "添加失败", "请求错误", "请稍后重试", "好友数量已达上限", "无法添加",
             "存在异常", "忽略了你的好友请求"
     };
     private static final String[] PENDING_OLD_MARKERS = {
-            "请求已提交过", "已申请过", "已经申请"
+            "请求已提交过", "申请已提交", "已申请过", "已经申请"
     };
 
     private static volatile AddAccessibilityService instance;
@@ -84,6 +89,9 @@ public class AddAccessibilityService extends AccessibilityService {
     private int screenWidth = 1080;
     private int screenHeight = 2400;
     private volatile boolean waitingForVerification = false;
+    private volatile int verificationCountThisRun = 0;
+    private volatile boolean riskCooldownTriggered = false;
+    private volatile ComponentName lastBatChatComponent;
 
     @Override
     protected void onServiceConnected() {
@@ -111,7 +119,23 @@ public class AddAccessibilityService extends AccessibilityService {
 
     @Override
     public void onAccessibilityEvent(AccessibilityEvent event) {
-        if (event == null || event.getEventType() != AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) {
+        if (event == null) {
+            return;
+        }
+        int eventType = event.getEventType();
+        if (eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            CharSequence packageName = event.getPackageName();
+            CharSequence className = event.getClassName();
+            if (packageName != null
+                    && className != null
+                    && BatChatTarget.isBatChatPackage(packageName)) {
+                lastBatChatComponent = new ComponentName(
+                        packageName.toString(),
+                        className.toString()
+                );
+            }
+        }
+        if (eventType != AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) {
             return;
         }
         CharSequence className = event.getClassName();
@@ -167,8 +191,26 @@ public class AddAccessibilityService extends AccessibilityService {
         }
     }
 
+    public static boolean bringBatChatToFront(Context context) {
+        Intent intent = BatChatTarget.resolveLaunchIntent(context);
+        if (intent == null) {
+            return false;
+        }
+        intent.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP);
+        try {
+            context.startActivity(intent);
+            return true;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
     private boolean startBatchInternal(Context context) {
         if (running) {
+            return false;
+        }
+        if (TaskStore.loadRiskCooldownUntil(context) > System.currentTimeMillis()
+                || TaskStore.loadRiskDayCount(context) >= TaskStore.RISK_DAY_LIMIT) {
             return false;
         }
         BatChatTarget.refresh(context);
@@ -193,6 +235,8 @@ public class AddAccessibilityService extends AccessibilityService {
         pauseRequested = false;
         stopRequested = false;
         totalPausedMs = 0L;
+        verificationCountThisRun = 0;
+        riskCooldownTriggered = false;
 
         AutomationBus.resetForRun(pendingCount);
         AutomationBus.log("开始运行：待处理 " + pendingCount + " 个，间隔 " + settings.interval + " 秒"
@@ -207,6 +251,10 @@ public class AddAccessibilityService extends AccessibilityService {
 
     private void togglePauseInternal() {
         if (!running) {
+            return;
+        }
+        if (waitingForVerification) {
+            AutomationBus.log("安全验证期间无需手动继续，验证完成后会自动恢复");
             return;
         }
         if (paused || pauseRequested) {
@@ -254,12 +302,14 @@ public class AddAccessibilityService extends AccessibilityService {
             }
         }
         int processed = 0;
-        int consecutiveFailures = 0;
         boolean started = false;
         try {
             sleepInterruptible(900);
             prepareHome();
             started = true;
+            if (!waitInterval(settings.interval)) {
+                return;
+            }
 
             while (!stopRequested) {
                 if (!waitAtTaskBoundaryIfPaused()) {
@@ -286,10 +336,9 @@ public class AddAccessibilityService extends AccessibilityService {
                     AutomationBus.log(task.id + " → " + outcome.status + suffix);
                     processed++;
                     AutomationBus.setProgress(processed, total);
-                    consecutiveFailures = 0;
                 } catch (CancelledException exc) {
                     task.status = TaskStore.PENDING;
-                    task.detail = "已手动停止";
+                    task.detail = riskCooldownTriggered ? "已触发风控保护，已停止整批" : "已手动停止";
                     task.time = "";
                     saveAndPublish(context, tasks, true);
                     AutomationBus.log("已停止：" + task.id + " 保留为待处理");
@@ -302,17 +351,9 @@ public class AddAccessibilityService extends AccessibilityService {
                     AutomationBus.log(task.id + " → 失败：" + safeMessage(exc));
                     processed++;
                     AutomationBus.setProgress(processed, total);
-                    consecutiveFailures++;
                     try {
                         prepareHome();
                     } catch (Exception ignored) {
-                    }
-                    if (consecutiveFailures >= 2) {
-                        paused = true;
-                        pauseRequested = false;
-                        AutomationBus.setState(AutomationBus.PAUSED, "连续失败，已暂停，请检查手机状态");
-                        AutomationBus.log("连续失败，已暂停");
-                        updateOverlayPauseLabel();
                     }
                 }
 
@@ -350,7 +391,10 @@ public class AddAccessibilityService extends AccessibilityService {
             AutomationBus.bumpTaskRevision(false);
             AutomationBus.setCountdown("");
             AutomationBus.setProgress(processed, total);
-            if (stopRequested) {
+            if (riskCooldownTriggered) {
+                AutomationBus.setState(AutomationBus.IDLE,
+                        "风控保护已触发：本批连续 " + verificationCountThisRun + " 次安全验证，已停批并冷却");
+            } else if (stopRequested) {
                 AutomationBus.setState(AutomationBus.IDLE, "已停止");
             } else if (started) {
                 AutomationBus.setState(AutomationBus.IDLE, "运行完成");
@@ -406,7 +450,9 @@ public class AddAccessibilityService extends AccessibilityService {
     }
 
     private boolean waitInterval(int seconds) throws CancelledException {
-        long remaining = seconds * 1000L;
+        int jitterMax = Math.max(1, Math.round(seconds * 0.2f));
+        int jitterSeconds = (int) (Math.random() * (jitterMax + 1));
+        long remaining = (seconds + jitterSeconds) * 1000L;
         long lastShown = -1;
         while (remaining > 0 && !stopRequested) {
             if (paused || pauseRequested) {
@@ -470,6 +516,9 @@ public class AddAccessibilityService extends AccessibilityService {
     // --------------------------------------------------------------- core flow
 
     private Outcome processTask(String batId, TaskStore.Settings settings) throws Exception {
+        if (!TaskStore.isValidId(batId)) {
+            return new Outcome(TaskStore.FAILED, "ID 格式不正确（应为 4–15 位数字），已跳过");
+        }
         clearToasts();
         prepareHome();
         Outcome notFound = openSearchAndOpenProfile(batId);
@@ -490,11 +539,17 @@ public class AddAccessibilityService extends AccessibilityService {
         }
         if (!profile.kind.equals("stranger") || profile.addButton == null) {
             prepareHome();
-            throw new AutomationException("资料页未识别到“加为好友”按钮");
+            if (profile.kind.equals("none")) {
+                throw new AutomationException("未能打开完整资料页，请确认该账号可被搜索且网络正常");
+            }
+            throw new AutomationException(
+                    "资料页未找到可点击的“加为好友”按钮，可能该账号限制了添加或当前版本界面不兼容");
         }
 
         AutomationBus.setStep("发送好友申请 " + batId);
-        clickNode(profile.addButton);
+        if (!clickTarget(profile.addButton)) {
+            throw new AutomationException("点击“加为好友”失败，请保持屏幕解锁后重试");
+        }
         sleepInterruptible(850);
 
         Outcome directToast = outcomeFromToasts(false);
@@ -505,13 +560,14 @@ public class AddAccessibilityService extends AccessibilityService {
 
         VerifyPage verify = waitForVerifyPage(3800);
         if (verify == null) {
-            Outcome toastAgain = outcomeFromToasts(false);
-            if (toastAgain != null) {
+            Outcome toastAfterWait = outcomeFromToasts(false);
+            if (toastAfterWait != null) {
                 prepareHome();
-                return toastAgain;
+                return toastAfterWait;
             }
             prepareHome();
-            throw new AutomationException("未识别到加好友验证页面");
+            AutomationBus.log("已点击“加为好友”，但未打开验证页；不自动重试，请人工检查账号或页面");
+            throw new AutomationException("已点击“加为好友”，但未打开验证页：可能账号受限、对方限制了添加或页面未响应，请人工检查后重试");
         }
 
         String message = settings.message == null ? "" : settings.message.trim();
@@ -537,8 +593,13 @@ public class AddAccessibilityService extends AccessibilityService {
             return new Outcome(TaskStore.SKIPPED, "演练完成：已到验证页面，未真正发送");
         }
 
+        if (verify.confirm == null) {
+            throw new AutomationException("已进入加好友验证页，但未识别到“发送”按钮");
+        }
         clearToasts();
-        clickNode(verify.confirm);
+        if (!clickTarget(verify.confirm)) {
+            throw new AutomationException("点击“发送”失败，请保持屏幕解锁后重试");
+        }
         sleepInterruptible(850);
         Outcome after = waitPostSendOutcome(4500);
         if (after != null) {
@@ -556,7 +617,7 @@ public class AddAccessibilityService extends AccessibilityService {
         if (afterPage.kind.equals("friend")) {
             return new Outcome(TaskStore.ALREADY_FRIEND, "对方已是好友");
         }
-        throw new AutomationException("已点击发送，但未识别到申请结果");
+        throw new AutomationException("已点击“发送”，但未确认到申请结果；请检查网络或账号添加限制");
     }
 
     private Outcome openSearchAndOpenProfile(String batId) throws Exception {
@@ -598,6 +659,9 @@ public class AddAccessibilityService extends AccessibilityService {
         long deadline = activeNow() + 8500;
         long tabsEmptySince = 0;
         long lastEnterAt = activeNow();
+        long lastSuggestionTapAt = 0;
+        long lastUserListTapAt = 0;
+        boolean sawUserListPage = false;
         int enterRetries = 0;
 
         while (activeNow() < deadline) {
@@ -611,6 +675,35 @@ public class AddAccessibilityService extends AccessibilityService {
             nodes = allNodes();
             if (nodes.isEmpty()) {
                 sleepInterruptible(220);
+                continue;
+            }
+
+            if (findFirstVisibleById(nodes, "personalView") != null) {
+                return null;
+            }
+            if (findFirstVisibleById(nodes, "searchHintView") != null) {
+                long now = activeNow();
+                if (now - lastSuggestionTapAt > 1200) {
+                    lastSuggestionTapAt = now;
+                    AutomationBus.log("识别到搜索联想页，点击“找人”建议");
+                    tapRatio(0.5, 0.20);
+                    sleepInterruptible(800);
+                } else {
+                    sleepInterruptible(200);
+                }
+                continue;
+            }
+            if (findFirstVisibleById(nodes, "searchListView") != null) {
+                sawUserListPage = true;
+                long now = activeNow();
+                if (now - lastUserListTapAt > 1200) {
+                    lastUserListTapAt = now;
+                    AutomationBus.log("识别到用户搜索结果页，点击第一条结果");
+                    tapRatio(0.5, 0.21);
+                    sleepInterruptible(900);
+                } else {
+                    sleepInterruptible(200);
+                }
                 continue;
             }
 
@@ -656,6 +749,9 @@ public class AddAccessibilityService extends AccessibilityService {
             }
             sleepInterruptible(220);
         }
+        if (sawUserListPage) {
+            return new Outcome(TaskStore.NOT_FOUND, "未找到该 ID（搜索结果为空，可能用户不存在或已关闭搜索）");
+        }
         throw new AutomationException("搜索页面无响应");
     }
 
@@ -697,9 +793,9 @@ public class AddAccessibilityService extends AccessibilityService {
     }
 
     private ProfileState inspectProfile(List<AccessibilityNodeInfo> nodes) {
-        AccessibilityNodeInfo addButton = findAddButton(nodes);
+        ClickTarget addButton = findExplicitAddButton(nodes);
         if (addButton != null) {
-            return new ProfileState("stranger", addButton, textOf(addButton));
+            return new ProfileState("stranger", addButton, "加为好友");
         }
         String joined = joinedText(nodes);
         String compactJoined = compact(joined);
@@ -718,13 +814,17 @@ public class AddAccessibilityService extends AccessibilityService {
         if (compactJoined.contains("加载中") || compactJoined.contains("正在加载")) {
             return new ProfileState("loading", null, "");
         }
+        ClickTarget structuralAdd = findStructuralAddButton(nodes);
+        if (structuralAdd != null) {
+            return new ProfileState("stranger", structuralAdd, "加为好友");
+        }
         return new ProfileState("none", null, "");
     }
 
-    private AccessibilityNodeInfo findAddButton(List<AccessibilityNodeInfo> nodes) {
+    private ClickTarget findExplicitAddButton(List<AccessibilityNodeInfo> nodes) {
         AccessibilityNodeInfo byId = findFirstVisibleById(nodes, "addFriend");
         if (byId != null) {
-            return byId;
+            return ClickTarget.fromNode(byId);
         }
         for (AccessibilityNodeInfo node : nodes) {
             if (!isVisible(node)) {
@@ -736,11 +836,115 @@ public class AddAccessibilityService extends AccessibilityService {
             }
             for (String label : ADD_BUTTON_LABELS) {
                 if (value.equals(compact(label))) {
-                    return node;
+                    return ClickTarget.fromNode(node);
                 }
             }
         }
         return null;
+    }
+
+    private ClickTarget findStructuralAddButton(List<AccessibilityNodeInfo> nodes) {
+        if (hasVerificationPageMarker(nodes)) {
+            return null;
+        }
+        ClickTarget byMarker = findActionTargetForMarker(nodes, "lineAgreeReject");
+        if (byMarker != null) {
+            return byMarker;
+        }
+        return findActionBarBelowPersonalView(nodes);
+    }
+
+    private ClickTarget findActionTargetForMarker(
+            List<AccessibilityNodeInfo> nodes,
+            String markerId) {
+        AccessibilityNodeInfo marker = findFirstVisibleById(nodes, markerId);
+        if (marker == null) {
+            return null;
+        }
+        AccessibilityNodeInfo current = marker.getParent();
+        for (int depth = 0; depth < 5 && current != null; depth++) {
+            Rect bounds = boundsOf(current);
+            int height = bounds.height();
+            if (current.isVisibleToUser()
+                    && bounds.width() >= Math.round(screenWidth * 0.55f)
+                    && height >= dp(36)
+                    && height <= dp(180)
+                    && bounds.top >= 0
+                    && bounds.bottom <= screenHeight) {
+                return ClickTarget.fromRect(bounds);
+            }
+            current = current.getParent();
+        }
+        Rect markerBounds = boundsOf(marker);
+        if (markerBounds.width() >= Math.round(screenWidth * 0.55f)) {
+            Rect fallback = new Rect(
+                    markerBounds.left,
+                    markerBounds.bottom,
+                    markerBounds.right,
+                    Math.min(screenHeight, markerBounds.bottom + dp(72))
+            );
+            if (!fallback.isEmpty()) {
+                return ClickTarget.fromRect(fallback);
+            }
+        }
+        return null;
+    }
+
+    private ClickTarget findActionBarBelowPersonalView(List<AccessibilityNodeInfo> nodes) {
+        AccessibilityNodeInfo personal = findFirstVisibleById(nodes, "personalView");
+        if (personal == null) {
+            return null;
+        }
+        Rect personalBounds = boundsOf(personal);
+        Rect best = null;
+        long bestArea = Long.MAX_VALUE;
+        for (AccessibilityNodeInfo node : nodes) {
+            if (!isVisible(node)) {
+                continue;
+            }
+            String id = node.getViewIdResourceName();
+            if (id != null && (id.endsWith(":id/personalView")
+                    || id.endsWith(":id/stateView")
+                    || id.endsWith(":id/titleBar")
+                    || id.endsWith(":id/llTop")
+                    || id.endsWith(":id/bgLine")
+                    || id.endsWith(":id/lineAgreeReject"))) {
+                continue;
+            }
+            CharSequence className = node.getClassName();
+            String classText = className == null ? "" : className.toString();
+            if (classText.endsWith("EditText")
+                    || classText.endsWith("ScrollView")
+                    || classText.endsWith("HorizontalScrollView")) {
+                continue;
+            }
+            Rect bounds = boundsOf(node);
+            if (bounds.width() < Math.round(screenWidth * 0.55f)
+                    || bounds.height() < dp(40)
+                    || bounds.height() > dp(150)
+                    || bounds.top < personalBounds.bottom - dp(4)
+                    || bounds.top > personalBounds.bottom + dp(48)
+                    || bounds.bottom > screenHeight - dp(24)) {
+                continue;
+            }
+            long area = (long) bounds.width() * bounds.height();
+            if (area < bestArea) {
+                bestArea = area;
+                best = bounds;
+            }
+        }
+        return best == null ? null : ClickTarget.fromRect(best);
+    }
+
+    private boolean hasVerificationPageMarker(List<AccessibilityNodeInfo> nodes) {
+        if (findFirstVisibleById(nodes, "tvVerificationTag") != null
+                || findFirstVisibleById(nodes, "inputEt") != null) {
+            return true;
+        }
+        String joined = compact(joinedText(nodes));
+        return joined.contains("加好友验证信息")
+                || joined.contains("请输入验证信息")
+                || joined.contains("请输入验证消息");
     }
 
     private VerifyPage waitForVerifyPage(long timeoutMs) throws Exception {
@@ -770,19 +974,70 @@ public class AddAccessibilityService extends AccessibilityService {
         if (nodes.isEmpty()) {
             return null;
         }
-        AccessibilityNodeInfo confirm = findFirstVisibleById(nodes, "btnSend");
-        if (confirm == null) {
-            confirm = findButton(nodes, CONFIRM_LABELS);
-        }
-        AccessibilityNodeInfo cancel = findButton(nodes, CANCEL_LABELS);
         AccessibilityNodeInfo input = findVerifyInput(nodes);
         String compactJoined = compact(joinedText(nodes));
         boolean hasVerifyText = compactJoined.contains("验证信息")
                 || compactJoined.contains("验证消息")
                 || compactJoined.contains("验证申请")
                 || compactJoined.contains("加好友验证");
-        if (confirm != null && (input != null || cancel != null || hasVerifyText)) {
-            return new VerifyPage(input, confirm, cancel);
+        boolean hasVerifyId = findFirstVisibleById(nodes, "tvVerificationTag") != null
+                || findFirstVisibleById(nodes, "inputEt") != null;
+        if (!hasVerifyText && !hasVerifyId) {
+            return null;
+        }
+        ClickTarget confirm = findConfirmTarget(nodes, input);
+        AccessibilityNodeInfo cancel = findButton(nodes, CANCEL_LABELS);
+        return new VerifyPage(input, confirm, cancel);
+    }
+
+    private ClickTarget findConfirmTarget(
+            List<AccessibilityNodeInfo> nodes,
+            AccessibilityNodeInfo input) {
+        AccessibilityNodeInfo byId = findFirstVisibleById(nodes, "btnSend");
+        if (byId != null) {
+            return ClickTarget.fromNode(byId);
+        }
+        AccessibilityNodeInfo byText = findButton(nodes, CONFIRM_LABELS);
+        if (byText != null) {
+            return ClickTarget.fromNode(byText);
+        }
+
+        AccessibilityNodeInfo line = findFirstVisibleById(nodes, "bgLine");
+        if (line != null) {
+            ClickTarget belowMarker = findBandBelowNode(line);
+            if (belowMarker != null) {
+                return belowMarker;
+            }
+        }
+        AccessibilityNodeInfo anchor = input != null ? input : findFirstVisibleById(nodes, "inputEt");
+        if (anchor == null) {
+            anchor = findFirstVisibleById(nodes, "inputView");
+        }
+        if (anchor != null) {
+            return findBandBelowNode(anchor);
+        }
+        return null;
+    }
+
+    private ClickTarget findBandBelowNode(AccessibilityNodeInfo anchor) {
+        Rect anchorBounds = boundsOf(anchor);
+        AccessibilityNodeInfo current = anchor.getParent();
+        for (int depth = 0; depth < 5 && current != null; depth++) {
+            Rect parentBounds = boundsOf(current);
+            int bandHeight = parentBounds.bottom - anchorBounds.bottom;
+            if (parentBounds.width() >= Math.round(screenWidth * 0.55f)
+                    && anchorBounds.bottom < parentBounds.bottom
+                    && bandHeight >= dp(32)
+                    && bandHeight <= dp(96)
+                    && parentBounds.bottom <= screenHeight) {
+                return ClickTarget.fromRect(new Rect(
+                        0,
+                        anchorBounds.bottom,
+                        screenWidth,
+                        parentBounds.bottom
+                ));
+            }
+            current = current.getParent();
         }
         return null;
     }
@@ -912,7 +1167,8 @@ public class AddAccessibilityService extends AccessibilityService {
                     waitForSystemLaunchPrompt();
                 } else {
                     launchBatChat();
-                    sleepInterruptible(700);
+                    sleepInterruptible(900);
+                    waitForBatChatWindow(2200);
                     if (isSystemLaunchPromptVisible()) {
                         waitForSystemLaunchPrompt();
                     }
@@ -928,8 +1184,20 @@ public class AddAccessibilityService extends AccessibilityService {
                     sleepInterruptible(450);
                     continue;
                 }
+                if (isSplashAdVisible()) {
+                    waitForSplashAdToClose();
+                    continue;
+                }
                 if (isHome()) {
                     return;
+                }
+                sleepInterruptible(250);
+                if (isHome()) {
+                    return;
+                }
+                if (tapHomeTabIfAvailable()) {
+                    sleepInterruptible(550);
+                    continue;
                 }
                 performGlobalAction(GLOBAL_ACTION_BACK);
                 sleepInterruptible(380);
@@ -1035,6 +1303,24 @@ public class AddAccessibilityService extends AccessibilityService {
         return false;
     }
 
+    private boolean isSplashAdVisible() {
+        String compactJoined = compact(joinedText(allNodes()));
+        return (compactJoined.contains("点击查看") && compactJoined.contains("跳转详情页"))
+                || (compactJoined.contains("广告")
+                && (compactJoined.contains("跳过") || compactJoined.contains("免广告")));
+    }
+
+    private void waitForSplashAdToClose() throws Exception {
+        long deadline = SystemClock.elapsedRealtime() + 6500L;
+        while (SystemClock.elapsedRealtime() < deadline) {
+            checkCancelled();
+            if (!hasBatChatWindow() || !isSplashAdVisible()) {
+                return;
+            }
+            sleepInterruptible(250);
+        }
+    }
+
     private boolean isHome() {
         List<AccessibilityNodeInfo> nodes = allNodes();
         boolean hasTitle = false;
@@ -1048,6 +1334,44 @@ public class AddAccessibilityService extends AccessibilityService {
             }
         }
         return hasTitle && hasBar;
+    }
+
+    private boolean isBatChatMainActivity() {
+        ComponentName component = lastBatChatComponent;
+        if (component == null) {
+            return false;
+        }
+        return BatChatTarget.isBatChatPackage(component.getPackageName())
+                && component.getClassName().endsWith("com.woyue.batchat.act.MainActivity");
+    }
+
+    private boolean tapHomeTabIfAvailable() {
+        List<AccessibilityNodeInfo> nodes = allNodes();
+        for (AccessibilityNodeInfo node : nodes) {
+            if (isVisible(node)
+                    && matchesId(node, "tabName")
+                    && "聊天".equals(compact(textOf(node)))) {
+                if (clickNode(node)) {
+                    return true;
+                }
+            }
+        }
+        if (isBatChatMainActivity()) {
+            return tapRatio(0.125, 0.975);
+        }
+        return false;
+    }
+
+    private boolean waitForBatChatWindow(long timeoutMs) throws CancelledException {
+        long deadline = SystemClock.elapsedRealtime() + timeoutMs;
+        while (SystemClock.elapsedRealtime() < deadline) {
+            checkCancelled();
+            if (hasBatChatWindow()) {
+                return true;
+            }
+            sleepInterruptible(180);
+        }
+        return hasBatChatWindow();
     }
 
     private void launchBatChat() throws AutomationException {
@@ -1233,6 +1557,14 @@ public class AddAccessibilityService extends AccessibilityService {
                 && node.isVisibleToUser();
     }
 
+    private Rect boundsOf(AccessibilityNodeInfo node) {
+        Rect bounds = new Rect();
+        if (node != null) {
+            node.getBoundsInScreen(bounds);
+        }
+        return bounds;
+    }
+
     private String textOf(AccessibilityNodeInfo node) {
         if (node == null) {
             return "";
@@ -1289,35 +1621,86 @@ public class AddAccessibilityService extends AccessibilityService {
     }
 
     private boolean hasRiskPrompt() {
-        return findRiskKeyword(allNodes()) != null;
+        if (findRiskKeyword(allNodes()) != null) {
+            return true;
+        }
+        try {
+            AccessibilityNodeInfo active = getRootInActiveWindow();
+            if (active == null) {
+                return false;
+            }
+            CharSequence packageName = active.getPackageName();
+            if (packageName != null && getPackageName().contentEquals(packageName)) {
+                return false;
+            }
+            List<AccessibilityNodeInfo> roots = new ArrayList<>();
+            roots.add(active);
+            return findRiskKeyword(collectNodes(roots)) != null;
+        } catch (Exception ignored) {
+            return false;
+        }
+    }
+
+    private boolean isBatChatForeground() {
+        try {
+            AccessibilityNodeInfo active = getRootInActiveWindow();
+            if (active != null) {
+                return isBatChatPackage(active);
+            }
+            List<AccessibilityWindowInfo> windows = getWindows();
+            if (windows != null) {
+                for (AccessibilityWindowInfo window : windows) {
+                    if (window == null
+                            || !window.isActive()
+                            || window.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) {
+                        continue;
+                    }
+                    AccessibilityNodeInfo root = window.getRoot();
+                    return root != null && isBatChatPackage(root);
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        return false;
     }
 
     private void handleRisk(String keyword) {
+        boolean alreadyWaiting = waitingForVerification;
         paused = true;
         pauseRequested = false;
         waitingForVerification = true;
-        AutomationBus.setState(AutomationBus.PAUSED,
-                "触发平台安全提示，请先在手机上完成安全验证");
-        AutomationBus.log("已自动暂停：触发平台安全提示（手机界面显示：" + keyword + "）");
+        AutomationBus.setState(AutomationBus.PAUSED, "检测到平台安全验证，请在手机上完成");
+        if (!alreadyWaiting) {
+            verificationCountThisRun++;
+            TaskStore.bumpRiskDayCount(getApplicationContext());
+            AutomationBus.setState(AutomationBus.PAUSED,
+                    "检测到平台安全验证（本批第 " + verificationCountThisRun + " 次），请在手机上完成");
+            AutomationBus.log("已自动暂停：触发平台安全提示（手机界面显示：" + keyword + "）");
+            AutomationBus.log("本批第 " + verificationCountThisRun + " 次安全验证；同批第 "
+                    + MAX_VERIFICATIONS_PER_RUN + " 次完成后将停止整批并冷却");
+        }
         updateOverlayPauseLabel();
 
         long pauseStartedAt = SystemClock.elapsedRealtime();
+        long clearedSince = 0L;
         try {
             while (!stopRequested) {
-                boolean riskVisible = hasRiskPrompt();
-                if (!riskVisible && !paused) {
-                    break;
-                }
-                if (riskVisible && !paused) {
-                    paused = true;
-                    AutomationBus.setState(AutomationBus.PAUSED,
-                            "安全验证尚未完成，请先在手机上处理");
-                    AutomationBus.log("安全验证仍在，完成验证后再点击“继续”");
-                    updateOverlayPauseLabel();
+                boolean batChatForeground = isBatChatForeground();
+                boolean riskVisible = batChatForeground && hasRiskPrompt();
+                long now = SystemClock.elapsedRealtime();
+                if (!batChatForeground || riskVisible) {
+                    clearedSince = 0L;
+                } else {
+                    if (clearedSince == 0L) {
+                        clearedSince = now;
+                    }
+                    if (now - clearedSince >= VERIFICATION_CLEAR_GRACE_MS) {
+                        break;
+                    }
                 }
                 synchronized (pauseLock) {
                     try {
-                        pauseLock.wait(280);
+                        pauseLock.wait(220);
                     } catch (InterruptedException exc) {
                         Thread.currentThread().interrupt();
                         return;
@@ -1331,14 +1714,34 @@ public class AddAccessibilityService extends AccessibilityService {
         if (stopRequested) {
             return;
         }
-        clearToasts();
+        if (verificationCountThisRun >= MAX_VERIFICATIONS_PER_RUN
+                || TaskStore.loadRiskDayCount(getApplicationContext()) >= TaskStore.RISK_DAY_LIMIT) {
+            enterRiskCooldown();
+            return;
+        }
+        paused = false;
+        pauseRequested = false;
         AutomationBus.setState(AutomationBus.RUNNING, "验证已完成，继续运行…");
-        AutomationBus.log("验证已完成，继续运行");
+        AutomationBus.log("验证弹窗已消失，自动继续运行");
         updateOverlayPauseLabel();
         try {
             sleepInterruptible(600);
         } catch (CancelledException ignored) {
         }
+    }
+
+    private void enterRiskCooldown() {
+        riskCooldownTriggered = true;
+        stopRequested = true;
+        TaskStore.saveRiskCooldownUntil(getApplicationContext(),
+                System.currentTimeMillis() + RISK_COOLDOWN_MS);
+        int dayCount = TaskStore.loadRiskDayCount(getApplicationContext());
+        AutomationBus.setState(AutomationBus.PAUSED,
+                "风控保护：本批已连续 " + verificationCountThisRun + " 次安全验证，已停止并进入冷却");
+        AutomationBus.log("风控保护已触发：本批连续 " + verificationCountThisRun
+                + " 次安全验证，停止整批并冷却 30 分钟（今日第 " + dayCount + " 次）");
+        updateOverlayPauseLabel();
+        throw new CancelledException();
     }
 
     private boolean containsAny(String compactText, String... values) {
@@ -1373,6 +1776,19 @@ public class AddAccessibilityService extends AccessibilityService {
 
     // ------------------------------------------------------------------ actions
 
+    private boolean clickTarget(ClickTarget target) {
+        if (target == null) {
+            return false;
+        }
+        if (target.node != null) {
+            return clickNode(target.node);
+        }
+        if (target.bounds == null || target.bounds.isEmpty()) {
+            return false;
+        }
+        return tap(target.bounds.exactCenterX(), target.bounds.exactCenterY());
+    }
+
     private boolean fillInput(AccessibilityNodeInfo input, String text) {
         if (input == null) {
             return false;
@@ -1397,19 +1813,64 @@ public class AddAccessibilityService extends AccessibilityService {
 
     private boolean submitSearch(AccessibilityNodeInfo input, String batId) {
         List<AccessibilityNodeInfo> nodes = allNodes();
+        AccessibilityNodeInfo best = null;
+        long bestArea = Long.MAX_VALUE;
         for (AccessibilityNodeInfo node : nodes) {
             if (!isVisible(node)) {
                 continue;
             }
             String value = compact(textOf(node));
             if (value.contains("找人") && value.contains(batId)) {
-                if (clickNode(node)) {
-                    return true;
+                Rect bounds = boundsOf(node);
+                long area = (long) bounds.width() * bounds.height();
+                if (area < bestArea) {
+                    bestArea = area;
+                    best = node;
                 }
             }
         }
+        if (best != null) {
+            boolean clicked = clickNode(best);
+            AutomationBus.log("submitSearch：命中“找人”搜索联想，text=" + textOf(best) + "，click=" + clicked);
+            if (clicked) {
+                return true;
+            }
+        }
+
+        // OPPO / ColorOS 的搜索联想页会把“找人：”和号码拆成两个节点，
+        // 这时按 ID 文本找候选，取输入框下方最靠上的一条（“找人”行）。
+        Rect inputBounds = boundsOf(input);
+        AccessibilityNodeInfo byId = null;
+        for (AccessibilityNodeInfo node : nodes) {
+            if (!isVisible(node) || isEditable(node)) {
+                continue;
+            }
+            if (boundsOf(node).top <= inputBounds.bottom) {
+                continue;
+            }
+            if (digitsOnly(textOf(node)).equals(batId)) {
+                if (byId == null || boundsOf(node).top < boundsOf(byId).top) {
+                    byId = node;
+                }
+            }
+        }
+        if (byId != null) {
+            boolean clicked = clickNode(byId);
+            AutomationBus.log("submitSearch：按 ID 命中搜索联想，text=" + textOf(byId) + "，click=" + clicked);
+            if (clicked) {
+                return true;
+            }
+        }
+
         AccessibilityNodeInfo current = findFirstById("inputView");
-        return performEnter(current != null ? current : input);
+        boolean entered = performEnter(current != null ? current : input);
+        AutomationBus.log("submitSearch：未命中搜索联想，performEnter=" + entered);
+        return entered;
+    }
+
+    private boolean isEditable(AccessibilityNodeInfo node) {
+        CharSequence className = node.getClassName();
+        return className != null && className.toString().endsWith("EditText");
     }
 
     private boolean clickNode(AccessibilityNodeInfo node) {
@@ -1648,6 +2109,8 @@ public class AddAccessibilityService extends AccessibilityService {
             }
             boolean pausedNow = paused || pauseRequested;
             overlayPause.setText(pausedNow ? "▶" : "Ⅱ");
+            overlayPause.setEnabled(!waitingForVerification);
+            overlayPause.setAlpha(waitingForVerification ? 0.4f : 1f);
             if (overlayHint != null) {
                 if (paused && waitingForVerification) {
                     overlayHint.setText("需验证");
@@ -1698,10 +2161,10 @@ public class AddAccessibilityService extends AccessibilityService {
 
     private static class ProfileState {
         final String kind;
-        final AccessibilityNodeInfo addButton;
+        final ClickTarget addButton;
         final String detail;
 
-        ProfileState(String kind, AccessibilityNodeInfo addButton, String detail) {
+        ProfileState(String kind, ClickTarget addButton, String detail) {
             this.kind = kind;
             this.addButton = addButton;
             this.detail = detail == null ? "" : detail;
@@ -1710,15 +2173,33 @@ public class AddAccessibilityService extends AccessibilityService {
 
     private static class VerifyPage {
         final AccessibilityNodeInfo input;
-        final AccessibilityNodeInfo confirm;
+        final ClickTarget confirm;
         final AccessibilityNodeInfo cancel;
 
         VerifyPage(AccessibilityNodeInfo input,
-                   AccessibilityNodeInfo confirm,
+                   ClickTarget confirm,
                    AccessibilityNodeInfo cancel) {
             this.input = input;
             this.confirm = confirm;
             this.cancel = cancel;
+        }
+    }
+
+    private static class ClickTarget {
+        final AccessibilityNodeInfo node;
+        final Rect bounds;
+
+        private ClickTarget(AccessibilityNodeInfo node, Rect bounds) {
+            this.node = node;
+            this.bounds = bounds;
+        }
+
+        static ClickTarget fromNode(AccessibilityNodeInfo node) {
+            return new ClickTarget(node, null);
+        }
+
+        static ClickTarget fromRect(Rect bounds) {
+            return new ClickTarget(null, bounds == null ? null : new Rect(bounds));
         }
     }
 
@@ -1732,7 +2213,7 @@ public class AddAccessibilityService extends AccessibilityService {
         }
     }
 
-    private static class CancelledException extends Exception {
+    private static class CancelledException extends RuntimeException {
     }
 
     private static class AutomationException extends Exception {

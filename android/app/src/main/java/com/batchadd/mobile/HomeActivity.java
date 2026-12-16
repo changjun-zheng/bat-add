@@ -48,6 +48,7 @@ import java.util.Set;
 public class HomeActivity extends AppCompatActivity {
     private static final int REQUEST_IMPORT = 1001;
     private static final int MAX_RENDERED_TASKS = 150;
+    private static final int COLLAPSED_TASK_COUNT = 10;
 
     private MaterialToolbar toolbar;
     private BottomNavigationView navBottom;
@@ -109,6 +110,7 @@ public class HomeActivity extends AppCompatActivity {
     private int lastTaskRevision = -1;
     private boolean selectionMode = false;
     private boolean automationActive = false;
+    private boolean tasksCollapsed = true;
     private final Set<String> selectedIds = new LinkedHashSet<>();
     private AlertDialog guideDialog;
     private View guideDialogRoot;
@@ -263,7 +265,20 @@ public class HomeActivity extends AppCompatActivity {
         btnResetFailed.setOnClickListener(v -> resetFailedTasks());
         btnClear.setOnClickListener(v -> confirmClearTasks());
         btnStart.setOnClickListener(v -> startAutomation());
-        btnPause.setOnClickListener(v -> AddAccessibilityService.togglePause());
+        btnPause.setOnClickListener(v -> {
+            AutomationBus.Snapshot snapshot = AutomationBus.snapshot();
+            boolean verificationPause = AutomationBus.PAUSED.equals(snapshot.state)
+                    && snapshot.step != null
+                    && (snapshot.step.contains("验证") || snapshot.step.contains("安全"));
+            if (verificationPause) {
+                if (!AddAccessibilityService.bringBatChatToFront(this)) {
+                    Toast.makeText(this, "无法跳转到蝙蝠聊天，请手动打开应用",
+                            Toast.LENGTH_SHORT).show();
+                }
+            } else {
+                AddAccessibilityService.togglePause();
+            }
+        });
         btnStop.setOnClickListener(v -> AddAccessibilityService.requestStop());
         btnCheckUpdate.setOnClickListener(v -> onCheckUpdateClicked());
         switchDryRun.setOnCheckedChangeListener((buttonView, isChecked) -> saveSettingsFromUi());
@@ -1074,6 +1089,18 @@ public class HomeActivity extends AppCompatActivity {
         if (!AutomationBus.IDLE.equals(snapshot.state)) {
             return;
         }
+        long cooldownLeftMs = TaskStore.loadRiskCooldownUntil(this) - System.currentTimeMillis();
+        if (cooldownLeftMs > 0) {
+            long minutes = (cooldownLeftMs + 59999L) / 60000L;
+            Toast.makeText(this, "风控冷却中：还需约 " + minutes + " 分钟才能再次开始，请勿连续尝试",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (TaskStore.loadRiskDayCount(this) >= TaskStore.RISK_DAY_LIMIT) {
+            Toast.makeText(this, "今日已触发 " + TaskStore.RISK_DAY_LIMIT + " 次安全验证，已暂停到明天",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
         if (!isAccessibilityEnabled() || !AddAccessibilityService.isConnected()) {
             if (!isAccessibilityEnabled()) {
                 showEnableAccessibilityDialog();
@@ -1365,7 +1392,7 @@ public class HomeActivity extends AppCompatActivity {
             tvRunStatusHero.setText(verificationPause ? "需要人工验证" : "已暂停，等待处理");
             tvRunStatusHero.setTextColor(0xFF8A4B00);
             tvRunStep.setText(step + (verificationPause
-                    ? "；完成后点击“继续”"
+                    ? "；完成后会自动继续"
                     : "；处理完成后点击“继续”"));
         } else if (AutomationBus.STOPPING.equals(state)) {
             tvRunStatusHero.setText("正在停止");
@@ -1383,6 +1410,8 @@ public class HomeActivity extends AppCompatActivity {
                 tvRunStep.setText("添加号码后，点击开始即可自动完成");
             } else if ("运行完成".equals(headline) || "已停止".equals(headline)) {
                 tvRunStep.setText("可以在“任务”页查看每个号码的处理结果");
+            } else if (headline != null && headline.contains("风控保护")) {
+                tvRunStep.setText("安全验证触发过多，已停止并进入冷却；冷却结束后可重新开始");
             } else {
                 tvRunStep.setText("请检查任务列表后重新开始");
             }
@@ -1417,8 +1446,15 @@ public class HomeActivity extends AppCompatActivity {
         btnStart.setEnabled(!active);
         btnPause.setEnabled(running);
         btnStop.setEnabled(running);
-        btnPause.setText((AutomationBus.PAUSED.equals(state) || AutomationBus.PAUSING.equals(state))
-                ? "继续" : "暂停");
+        boolean verificationPause = AutomationBus.PAUSED.equals(state)
+                && (snapshot.step != null
+                && (snapshot.step.contains("验证") || snapshot.step.contains("安全")));
+        if (verificationPause) {
+            btnPause.setText("前往验证");
+        } else {
+            btnPause.setText((AutomationBus.PAUSED.equals(state)
+                    || AutomationBus.PAUSING.equals(state)) ? "继续" : "暂停");
+        }
 
         tilIds.setEnabled(!active);
         etIds.setEnabled(!active);
@@ -1508,16 +1544,25 @@ public class HomeActivity extends AppCompatActivity {
         }
 
         int limit = Math.min(tasks.size(), MAX_RENDERED_TASKS);
-        for (int i = 0; i < limit; i++) {
+        boolean folded = !selectionMode && tasksCollapsed && limit > COLLAPSED_TASK_COUNT;
+        int shownLimit = folded ? COLLAPSED_TASK_COUNT : limit;
+        for (int i = 0; i < shownLimit; i++) {
             taskContainer.addView(buildTaskRow(i + 1, tasks.get(i)));
         }
-        if (tasks.size() > limit) {
+        if (tasks.size() > shownLimit) {
             TextView more = new TextView(this);
-            more.setText("仅显示前 " + limit + " 个，共 " + tasks.size() + " 个；其余号码仍会按顺序处理");
-            more.setTextColor(0xFF64748B);
-            more.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+            more.setText(folded
+                    ? "已折叠，仅显示前 " + COLLAPSED_TASK_COUNT + " 个（共 " + tasks.size() + " 个） · 点击展开全部"
+                    : "收起列表");
+            more.setTextColor(0xFF1E5BFF);
+            more.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
             more.setGravity(Gravity.CENTER);
-            more.setPadding(dp(8), dp(10), dp(8), dp(4));
+            more.setPadding(dp(8), dp(12), dp(8), dp(8));
+            more.setClickable(true);
+            more.setOnClickListener(v -> {
+                tasksCollapsed = !tasksCollapsed;
+                renderTasks();
+            });
             taskContainer.addView(more);
         }
     }
@@ -1602,8 +1647,9 @@ public class HomeActivity extends AppCompatActivity {
 
         if (!TextUtils.isEmpty(task.detail)) {
             TextView detailView = new TextView(this);
-            detailView.setText(task.detail);
-            detailView.setTextColor(0xFF64748B);
+            boolean failed = TaskStore.FAILED.equals(task.status);
+            detailView.setText(failed ? "失败原因：" + task.detail : task.detail);
+            detailView.setTextColor(failed ? 0xFFB42318 : 0xFF64748B);
             detailView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
             LinearLayout.LayoutParams detailParams = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);

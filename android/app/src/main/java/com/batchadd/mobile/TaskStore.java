@@ -30,6 +30,10 @@ public final class TaskStore {
     private static final String KEY_INTERVAL = "interval";
     private static final String KEY_MESSAGE = "message";
     private static final String KEY_DRY_RUN = "dry_run";
+    private static final String KEY_RISK_COOLDOWN_UNTIL = "risk_cooldown_until";
+    private static final String KEY_RISK_DAY = "risk_day";
+    private static final String KEY_RISK_DAY_COUNT = "risk_day_count";
+    public static final int RISK_DAY_LIMIT = 3;
     private static final Pattern ID_PATTERN = Pattern.compile("^\\d{4,15}$");
     private static final Pattern SPLIT_PATTERN = Pattern.compile("[\\s,;，；、]+");
 
@@ -136,6 +140,36 @@ public final class TaskStore {
 
     public static int clampInterval(int value) {
         return Math.max(3, Math.min(3600, value));
+    }
+
+    public static synchronized long loadRiskCooldownUntil(Context context) {
+        return prefs(context).getLong(KEY_RISK_COOLDOWN_UNTIL, 0L);
+    }
+
+    public static synchronized void saveRiskCooldownUntil(Context context, long until) {
+        prefs(context).edit().putLong(KEY_RISK_COOLDOWN_UNTIL, until).apply();
+    }
+
+    public static synchronized int loadRiskDayCount(Context context) {
+        SharedPreferences sp = prefs(context);
+        String today = new SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(new Date());
+        if (!today.equals(sp.getString(KEY_RISK_DAY, ""))) {
+            return 0;
+        }
+        return sp.getInt(KEY_RISK_DAY_COUNT, 0);
+    }
+
+    public static synchronized int bumpRiskDayCount(Context context) {
+        SharedPreferences sp = prefs(context);
+        String today = new SimpleDateFormat("yyyy-MM-dd", Locale.getDefault()).format(new Date());
+        int count = today.equals(sp.getString(KEY_RISK_DAY, ""))
+                ? sp.getInt(KEY_RISK_DAY_COUNT, 0) : 0;
+        count++;
+        sp.edit()
+                .putString(KEY_RISK_DAY, today)
+                .putInt(KEY_RISK_DAY_COUNT, count)
+                .apply();
+        return count;
     }
 
     public static int normalizeStaleProcessing(List<Task> tasks) {
